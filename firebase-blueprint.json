@@ -1,0 +1,166 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "User preferences, Obsidian Glass theme preset, subtitle defaults, and low-end optimization settings.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "description": "Firebase Auth UID of the owner." },
+        "displayName": { "type": "string", "description": "User display name shown in Watch Parties and chat." },
+        "themePreset": {
+          "type": "string",
+          "enum": ["OBSIDIAN_VIOLET", "CYBER_CYAN", "SAKURA_ROSE", "EMERALD_PULSE", "AMOLED_MONO"],
+          "description": "Selected Obsidian Glass accent theme preset."
+        },
+        "audioReactiveGlow": { "type": "boolean", "description": "Whether dynamic audio-reactive background lighting is enabled." },
+        "lowEndMode": { "type": "boolean", "description": "Whether low-end hardware optimization mode is active." },
+        "subtitleFontSizeSp": { "type": "number", "description": "Default subtitle font size in sp." },
+        "subtitleOffsetMs": { "type": "integer", "description": "Default subtitle synchronization offset in milliseconds." },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp written with FieldValue.serverTimestamp()." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp written with FieldValue.serverTimestamp()." }
+      },
+      "required": ["userId", "displayName", "themePreset", "audioReactiveGlow", "lowEndMode", "subtitleFontSizeSp", "subtitleOffsetMs", "createdAt", "updatedAt"]
+    },
+    "LibraryItem": {
+      "title": "LibraryItem",
+      "description": "Media item from Cloudflare R2, VPS JWT relay, P2P magnet bridge, or local SAF with parsed Nyaa/SubsPlease metadata and AniList enrichment.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "description": "Owner Firebase Auth UID." },
+        "title": { "type": "string", "description": "Normalized or AniList-matched media title." },
+        "rawFilename": { "type": "string", "description": "Original MKV/media filename." },
+        "sourceUrl": { "type": "string", "description": "Streamable R2, VPS, P2P bridge, or local URI." },
+        "sourceType": {
+          "type": "string",
+          "enum": ["CLOUDFLARE_R2", "VPS_JWT", "P2P_TORRENT", "LOCAL_SAF"],
+          "description": "Source origin category."
+        },
+        "releaseGroup": { "type": "string", "description": "Parsed release group (e.g., SubsPlease, Nyaa)." },
+        "resolution": { "type": "string", "description": "Parsed resolution (e.g., 1080p, 4K)." },
+        "episodeNumber": { "type": "integer", "description": "Parsed episode number if episodic." },
+        "anilistId": { "type": "integer", "description": "Matched AniList media ID." },
+        "coverUrl": { "type": "string", "description": "Poster/cover artwork URL from AniList." },
+        "bannerUrl": { "type": "string", "description": "Widescreen hero banner URL from AniList." },
+        "synopsis": { "type": "string", "description": "Cleaned series or film synopsis." },
+        "genres": { "type": "array", "description": "List of genre labels (max 12)." },
+        "mediaKind": {
+          "type": "string",
+          "enum": ["VIDEO", "AUDIO"],
+          "description": "Whether this item is video cinema or listening room audio."
+        },
+        "lastPositionMs": { "type": "integer", "description": "Last saved playback position in milliseconds." },
+        "durationMs": { "type": "integer", "description": "Total duration in milliseconds." },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp written with FieldValue.serverTimestamp()." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp written with FieldValue.serverTimestamp()." }
+      },
+      "required": ["userId", "title", "rawFilename", "sourceUrl", "sourceType", "releaseGroup", "resolution", "episodeNumber", "anilistId", "coverUrl", "bannerUrl", "synopsis", "genres", "mediaKind", "lastPositionMs", "durationMs", "createdAt", "updatedAt"]
+    },
+    "Playlist": {
+      "title": "Playlist",
+      "description": "Cloud-synced media playlist mirrored locally in Room for offline access.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "description": "Owner Firebase Auth UID." },
+        "name": { "type": "string", "description": "Playlist name." },
+        "description": { "type": "string", "description": "Optional playlist notes." },
+        "coverUrl": { "type": "string", "description": "Playlist cover art URL." },
+        "itemIds": { "type": "array", "description": "Ordered list of LibraryItem document IDs." },
+        "collaborative": { "type": "boolean", "description": "Whether playlist is flagged for collaborative room queuing." },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp written with FieldValue.serverTimestamp()." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp written with FieldValue.serverTimestamp()." }
+      },
+      "required": ["userId", "name", "description", "coverUrl", "itemIds", "collaborative", "createdAt", "updatedAt"]
+    },
+    "WatchRoom": {
+      "title": "WatchRoom",
+      "description": "Real-time Watch Party or Collaborative Listening Room synchronized across members.",
+      "type": "object",
+      "properties": {
+        "hostUid": { "type": "string", "description": "UID of the user who created the room." },
+        "hostName": { "type": "string", "description": "Display name of the host." },
+        "roomCode": { "type": "string", "description": "Short invite code matching the room document ID." },
+        "title": { "type": "string", "description": "Room display title." },
+        "mode": {
+          "type": "string",
+          "enum": ["CINEMA", "LISTENING"],
+          "description": "Video Watch Party or Audio Listening Room."
+        },
+        "status": {
+          "type": "string",
+          "enum": ["ACTIVE", "ENDED"],
+          "description": "Lifecycle status of the room."
+        },
+        "mediaUrl": { "type": "string", "description": "Active stream URL for synchronized playback." },
+        "mediaTitle": { "type": "string", "description": "Title of currently loaded media." },
+        "coverUrl": { "type": "string", "description": "Artwork URL for active media." },
+        "playing": { "type": "boolean", "description": "Whether synchronized playback is currently running." },
+        "positionMs": { "type": "integer", "description": "Reference playback position in milliseconds." },
+        "playbackSpeed": { "type": "number", "description": "Playback speed multiplier." },
+        "lastSyncedByUid": { "type": "string", "description": "UID of member who emitted the latest sync pulse." },
+        "e2eeSaltB64": { "type": "string", "description": "Base64 salt for room E2EE key derivation." },
+        "memberUids": { "type": "array", "description": "Bounded list of current room participant UIDs (max 20)." },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp written with FieldValue.serverTimestamp()." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp written with FieldValue.serverTimestamp()." }
+      },
+      "required": ["hostUid", "hostName", "roomCode", "title", "mode", "status", "mediaUrl", "mediaTitle", "coverUrl", "playing", "positionMs", "playbackSpeed", "lastSyncedByUid", "e2eeSaltB64", "memberUids", "createdAt", "updatedAt"]
+    },
+    "EncryptedChatMessage": {
+      "title": "EncryptedChatMessage",
+      "description": "End-to-end AES-256-GCM encrypted chat message inside a Watch Room.",
+      "type": "object",
+      "properties": {
+        "senderUid": { "type": "string", "description": "UID of the message sender." },
+        "senderName": { "type": "string", "description": "Display name of sender." },
+        "ciphertextB64": { "type": "string", "description": "Base64 AES-256-GCM encrypted message body." },
+        "ivB64": { "type": "string", "description": "Base64 96-bit initialization vector." },
+        "memberUids": { "type": "array", "description": "Denormalized room member UIDs for local rule evaluation." },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp written with FieldValue.serverTimestamp()." }
+      },
+      "required": ["senderUid", "senderName", "ciphertextB64", "ivB64", "memberUids", "createdAt"]
+    },
+    "VoiceParticipant": {
+      "title": "VoiceParticipant",
+      "description": "Discord-style voice channel presence, live audio level, and WebRTC signaling metadata.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "description": "UID of the voice participant." },
+        "displayName": { "type": "string", "description": "Participant display name." },
+        "muted": { "type": "boolean", "description": "Whether microphone is muted." },
+        "deafened": { "type": "boolean", "description": "Whether incoming voice audio is deafened." },
+        "speakingLevel": { "type": "number", "description": "Normalized live microphone amplitude 0.0 to 1.0." },
+        "sdpSignal": { "type": "string", "description": "WebRTC SDP offer/answer signaling payload." },
+        "iceCandidate": { "type": "string", "description": "Latest ICE candidate signaling payload." },
+        "memberUids": { "type": "array", "description": "Denormalized room member UIDs for local rule evaluation." },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp written with FieldValue.serverTimestamp()." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp written with FieldValue.serverTimestamp()." }
+      },
+      "required": ["userId", "displayName", "muted", "deafened", "speakingLevel", "sdpSignal", "iceCandidate", "memberUids", "createdAt", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Owner-scoped user preferences and theme configuration."
+    },
+    "/users/{userId}/libraryItems/{itemId}": {
+      "schema": { "$ref": "#/entities/LibraryItem" },
+      "description": "Owner-scoped media library enriched with AniList metadata and playback progress."
+    },
+    "/users/{userId}/playlists/{playlistId}": {
+      "schema": { "$ref": "#/entities/Playlist" },
+      "description": "Owner-scoped cloud playlists mirrored offline in Room."
+    },
+    "/rooms/{roomId}": {
+      "schema": { "$ref": "#/entities/WatchRoom" },
+      "description": "Real-time synchronized Watch Parties and Collaborative Listening Rooms."
+    },
+    "/rooms/{roomId}/messages/{messageId}": {
+      "schema": { "$ref": "#/entities/EncryptedChatMessage" },
+      "description": "End-to-end encrypted chat messages scoped to room members."
+    },
+    "/rooms/{roomId}/voiceParticipants/{participantUid}": {
+      "schema": { "$ref": "#/entities/VoiceParticipant" },
+      "description": "Live voice channel participants and WebRTC signaling state."
+    }
+  }
+}

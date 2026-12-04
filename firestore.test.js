@@ -1,0 +1,358 @@
+const {
+  initializeTestEnvironment,
+  assertFails,
+  assertSucceeds,
+} = require("@firebase/rules-unit-testing");
+const { test, before, after, beforeEach } = require("node:test");
+const fs = require("node:fs");
+
+let testEnv;
+const PROJECT_ID = process.env.GCP_PROJECT || "demo-no-project";
+const ALICE_UID = "alice_kuro_01";
+const BOB_UID = "bob_kuro_02";
+const EVE_UID = "eve_kuro_03";
+
+const [emulatorHost, emulatorPortStr] = (process.env.FIRESTORE_EMULATOR_HOST || "127.0.0.1:8085").split(":");
+const emulatorPort = parseInt(emulatorPortStr, 10);
+
+function pastTime(offsetMs = 2000) {
+  return new Date(Date.now() - offsetMs);
+}
+
+before(async () => {
+  const rules = fs.readFileSync("./firestore.rules", "utf8");
+  testEnv = await initializeTestEnvironment({
+    projectId: PROJECT_ID,
+    firestore: {
+      rules,
+      host: emulatorHost,
+      port: emulatorPort,
+    },
+  });
+});
+
+after(async () => {
+  if (testEnv) {
+    await testEnv.cleanup();
+  }
+});
+
+beforeEach(async () => {
+  if (testEnv) {
+    await testEnv.clearFirestore();
+  }
+});
+
+// --- 1. UNAUTHENTICATED DENIAL ---
+
+test("Unauthenticated users are denied across all Kuro collections", async () => {
+  const unauthDb = testEnv.unauthenticatedContext().firestore();
+  await assertFails(unauthDb.collection("users").doc(ALICE_UID).get());
+  await assertFails(unauthDb.collection("users").doc(ALICE_UID).collection("libraryItems").get());
+  await assertFails(unauthDb.collection("users").doc(ALICE_UID).collection("playlists").get());
+  await assertFails(unauthDb.collection("rooms").doc("KURO42").get());
+  await assertFails(unauthDb.collection("rooms").where("memberUids", "array-contains", ALICE_UID).get());
+});
+
+// --- 2. USER PROFILE ---
+
+test("UserProfile: owner create/update succeeds; cross-user and ghost field fail", async () => {
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+  const now = pastTime(5000);
+
+  await assertSucceeds(
+    aliceDb.collection("users").doc(ALICE_UID).set({
+      userId: ALICE_UID,
+      displayName: "Alice",
+      themePreset: "OBSIDIAN_VIOLET",
+      audioReactiveGlow: true,
+      lowEndMode: false,
+      subtitleFontSizeSp: 18,
+      subtitleOffsetMs: 0,
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  // Partial update of theme and low-end mode succeeds
+  await assertSucceeds(
+    aliceDb.collection("users").doc(ALICE_UID).update({
+      themePreset: "CYBER_CYAN",
+      lowEndMode: true,
+      updatedAt: pastTime(1000),
+    })
+  );
+
+  // Cross-user read & write rejected
+  await assertFails(bobDb.collection("users").doc(ALICE_UID).get());
+  await assertFails(bobDb.collection("users").doc(ALICE_UID).update({ displayName: "Hacked" }));
+
+  // Ghost field & future timestamp rejected
+  await assertFails(
+    aliceDb.collection("users").doc(ALICE_UID).update({
+      isAdmin: true,
+      updatedAt: pastTime(500),
+    })
+  );
+  await assertFails(
+    aliceDb.collection("users").doc(ALICE_UID).update({
+      subtitleFontSizeSp: 20,
+      updatedAt: new Date(Date.now() + 60000),
+    })
+  );
+});
+
+// --- 3. LIBRARY ITEMS & CLOUD PLAYLISTS ---
+
+test("LibraryItem & Playlist: owner CRUD & list succeed; cross-user & @DocumentId id field fail", async () => {
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+  const now = pastTime(5000);
+
+  const itemRef = aliceDb.collection("users").doc(ALICE_UID).collection("libraryItems").doc("item_frieren_01");
+  await assertSucceeds(
+    itemRef.set({
+      userId: ALICE_UID,
+      title: "Sousou no Frieren",
+      rawFilename: "[SubsPlease] Sousou no Frieren - 01 (1080p) [A1B2C3D4].mkv",
+      sourceUrl: "https://r2.example.com/anime/frieren-01.mkv",
+      sourceType: "CLOUDFLARE_R2",
+      releaseGroup: "SubsPlease",
+      resolution: "1080p",
+      episodeNumber: 1,
+      anilistId: 154587,
+      coverUrl: "https://s4.anilist.co/file/anilistcdn/media/anime/cover/large/bx154587.jpg",
+      bannerUrl: "",
+      synopsis: "An elf mage journeys north.",
+      genres: ["Adventure", "Drama", "Fantasy"],
+      mediaKind: "VIDEO",
+      lastPositionMs: 0,
+      durationMs: 1440000,
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  // Partial progress update succeeds
+  await assertSucceeds(
+    itemRef.update({
+      lastPositionMs: 420000,
+      updatedAt: pastTime(1000),
+    })
+  );
+
+  // Owner list succeeds
+  await assertSucceeds(aliceDb.collection("users").doc(ALICE_UID).collection("libraryItems").get());
+
+  // Cross-user list & get fail
+  await assertFails(bobDb.collection("users").doc(ALICE_UID).collection("libraryItems").get());
+  await assertFails(bobDb.collection("users").doc(ALICE_UID).collection("libraryItems").doc("item_frieren_01").get());
+
+  // Rejects extra `id` field (DocumentId collision guard)
+  await assertFails(
+    aliceDb.collection("users").doc(ALICE_UID).collection("libraryItems").doc("item_bad").set({
+      id: "item_bad",
+      userId: ALICE_UID,
+      title: "Bad",
+      rawFilename: "bad.mkv",
+      sourceUrl: "https://r2.example.com/bad.mkv",
+      sourceType: "CLOUDFLARE_R2",
+      releaseGroup: "",
+      resolution: "1080p",
+      episodeNumber: 1,
+      anilistId: 0,
+      coverUrl: "",
+      bannerUrl: "",
+      synopsis: "",
+      genres: [],
+      mediaKind: "VIDEO",
+      lastPositionMs: 0,
+      durationMs: 0,
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  // Cloud Playlist create, update, list
+  const plRef = aliceDb.collection("users").doc(ALICE_UID).collection("playlists").doc("pl_autumn");
+  await assertSucceeds(
+    plRef.set({
+      userId: ALICE_UID,
+      name: "Late Night Anime",
+      description: "R2 1080p queue",
+      coverUrl: "",
+      itemIds: ["item_frieren_01"],
+      collaborative: true,
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+  await assertSucceeds(
+    plRef.update({
+      name: "Autumn Watchlist",
+      itemIds: ["item_frieren_01", "item_02"],
+      updatedAt: pastTime(1000),
+    })
+  );
+  await assertSucceeds(aliceDb.collection("users").doc(ALICE_UID).collection("playlists").get());
+  await assertFails(bobDb.collection("users").doc(ALICE_UID).collection("playlists").get());
+});
+
+// --- 4. WATCH ROOMS, E2EE CHAT & VOICE PARTICIPANTS ---
+
+test("WatchRoom: create, join via roomCode, playback sync, E2EE chat, voice presence, and terminal ENDED lock", async () => {
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+  const eveDb = testEnv.authenticatedContext(EVE_UID).firestore();
+  const created = pastTime(8000);
+  const roomCode = "KURO99";
+
+  // Alice creates room
+  await assertSucceeds(
+    aliceDb.collection("rooms").doc(roomCode).set({
+      hostUid: ALICE_UID,
+      hostName: "Alice",
+      roomCode: roomCode,
+      title: "Frieren Friday",
+      mode: "CINEMA",
+      status: "ACTIVE",
+      mediaUrl: "https://r2.example.com/frieren-01.mkv",
+      mediaTitle: "Sousou no Frieren Ep 1",
+      coverUrl: "",
+      playing: true,
+      positionMs: 12000,
+      playbackSpeed: 1.0,
+      lastSyncedByUid: ALICE_UID,
+      e2eeSaltB64: "c2FsdDEyMzQ1Njc4OTAxMg==",
+      memberUids: [ALICE_UID],
+      createdAt: created,
+      updatedAt: created,
+    })
+  );
+
+  // Scoped memberUids list succeeds; unfiltered list fails
+  await assertSucceeds(
+    aliceDb.collection("rooms").where("memberUids", "array-contains", ALICE_UID).get()
+  );
+  await assertFails(aliceDb.collection("rooms").get());
+
+  // Bob joins room via roomCode (only mutates memberUids + updatedAt)
+  await assertSucceeds(
+    bobDb.collection("rooms").doc(roomCode).update({
+      memberUids: [ALICE_UID, BOB_UID],
+      updatedAt: pastTime(4000),
+    })
+  );
+
+  // Bob cannot hijack hostUid or salt
+  await assertFails(
+    bobDb.collection("rooms").doc(roomCode).update({
+      hostUid: BOB_UID,
+      updatedAt: pastTime(3000),
+    })
+  );
+
+  // Member sync playback succeeds
+  await assertSucceeds(
+    bobDb.collection("rooms").doc(roomCode).update({
+      playing: false,
+      positionMs: 65000,
+      lastSyncedByUid: BOB_UID,
+      updatedAt: pastTime(2000),
+    })
+  );
+
+  // Eve (non-member) cannot sync playback or send chat
+  await assertFails(
+    eveDb.collection("rooms").doc(roomCode).update({
+      playing: false,
+      positionMs: 1000,
+      lastSyncedByUid: EVE_UID,
+      updatedAt: pastTime(1500),
+    })
+  );
+
+  // Alice sends E2EE encrypted message (ciphertext + iv + memberUids)
+  await assertSucceeds(
+    aliceDb.collection("rooms").doc(roomCode).collection("messages").doc("msg_1").set({
+      senderUid: ALICE_UID,
+      senderName: "Alice",
+      ciphertextB64: "U2FsdGVkX19jaXBoZXJ0ZXh0",
+      ivB64: "MTIzNDU2Nzg5MDEy",
+      memberUids: [ALICE_UID, BOB_UID],
+      createdAt: pastTime(1500),
+    })
+  );
+
+  // Bob reads room messages with scoped query; Eve cannot read or write
+  await assertSucceeds(
+    bobDb.collection("rooms").doc(roomCode).collection("messages")
+      .where("memberUids", "array-contains", BOB_UID).get()
+  );
+  await assertFails(
+    eveDb.collection("rooms").doc(roomCode).collection("messages").doc("msg_1").get()
+  );
+  await assertFails(
+    eveDb.collection("rooms").doc(roomCode).collection("messages").doc("msg_eve").set({
+      senderUid: EVE_UID,
+      senderName: "Eve",
+      ciphertextB64: "abc",
+      ivB64: "def",
+      memberUids: [EVE_UID],
+      createdAt: pastTime(1000),
+    })
+  );
+
+  // Bob joins voice lounge & updates speaking level
+  const bobVoiceRef = bobDb.collection("rooms").doc(roomCode).collection("voiceParticipants").doc(BOB_UID);
+  await assertSucceeds(
+    bobVoiceRef.set({
+      userId: BOB_UID,
+      displayName: "Bob",
+      muted: false,
+      deafened: false,
+      speakingLevel: 0.42,
+      sdpSignal: "",
+      iceCandidate: "",
+      memberUids: [ALICE_UID, BOB_UID],
+      createdAt: pastTime(1200),
+      updatedAt: pastTime(1200),
+    })
+  );
+  await assertSucceeds(
+    bobVoiceRef.update({
+      muted: true,
+      speakingLevel: 0.0,
+      updatedAt: pastTime(800),
+    })
+  );
+  await assertSucceeds(
+    aliceDb.collection("rooms").doc(roomCode).collection("voiceParticipants")
+      .where("memberUids", "array-contains", ALICE_UID).get()
+  );
+  // Alice cannot impersonate Bob's voice doc
+  await assertFails(
+    aliceDb.collection("rooms").doc(roomCode).collection("voiceParticipants").doc(BOB_UID).update({
+      muted: false,
+      updatedAt: pastTime(500),
+    })
+  );
+
+  // Host ends room -> terminal lock prevents any subsequent updates
+  await assertSucceeds(
+    aliceDb.collection("rooms").doc(roomCode).update({
+      status: "ENDED",
+      playing: false,
+      updatedAt: pastTime(500),
+    })
+  );
+  await assertFails(
+    aliceDb.collection("rooms").doc(roomCode).update({
+      playing: true,
+      positionMs: 70000,
+      lastSyncedByUid: ALICE_UID,
+      updatedAt: pastTime(200),
+    })
+  );
+});

@@ -1,0 +1,368 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global Safety Net: Default-deny catch-all
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // --- GLOBAL HARDENED PRIMITIVES ---
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidTimestamp(ts) {
+      return ts is timestamp && ts <= request.time;
+    }
+
+    function isValidBoundedStringList(arr, maxLen) {
+      return arr is list && arr.size() <= maxLen && (arr.size() == 0 || arr[0] is string);
+    }
+
+    // --- ENTITY VALIDATION BLUEPRINTS ---
+
+    function isValidUserProfile(data) {
+      return data.keys().hasAll([
+               'userId', 'displayName', 'themePreset', 'audioReactiveGlow',
+               'lowEndMode', 'subtitleFontSizeSp', 'subtitleOffsetMs',
+               'createdAt', 'updatedAt'
+             ]) &&
+             data.keys().hasOnly([
+               'userId', 'displayName', 'themePreset', 'audioReactiveGlow',
+               'lowEndMode', 'subtitleFontSizeSp', 'subtitleOffsetMs',
+               'createdAt', 'updatedAt'
+             ]) &&
+             data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128 &&
+             data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 80 &&
+             data.themePreset in ['OBSIDIAN_VIOLET', 'CYBER_CYAN', 'SAKURA_ROSE', 'EMERALD_PULSE', 'AMOLED_MONO'] &&
+             data.audioReactiveGlow is bool &&
+             data.lowEndMode is bool &&
+             data.subtitleFontSizeSp is number && data.subtitleFontSizeSp >= 12 && data.subtitleFontSizeSp <= 40 &&
+             data.subtitleOffsetMs is int && data.subtitleOffsetMs >= -15000 && data.subtitleOffsetMs <= 15000 &&
+             isValidTimestamp(data.createdAt) &&
+             isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidLibraryItem(data) {
+      return data.keys().hasAll([
+               'userId', 'title', 'rawFilename', 'sourceUrl', 'sourceType',
+               'releaseGroup', 'resolution', 'episodeNumber', 'anilistId',
+               'coverUrl', 'bannerUrl', 'synopsis', 'genres', 'mediaKind',
+               'lastPositionMs', 'durationMs', 'createdAt', 'updatedAt'
+             ]) &&
+             data.keys().hasOnly([
+               'userId', 'title', 'rawFilename', 'sourceUrl', 'sourceType',
+               'releaseGroup', 'resolution', 'episodeNumber', 'anilistId',
+               'coverUrl', 'bannerUrl', 'synopsis', 'genres', 'mediaKind',
+               'lastPositionMs', 'durationMs', 'createdAt', 'updatedAt'
+             ]) &&
+             data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128 &&
+             data.title is string && data.title.size() >= 1 && data.title.size() <= 200 &&
+             data.rawFilename is string && data.rawFilename.size() <= 300 &&
+             data.sourceUrl is string && data.sourceUrl.size() >= 1 && data.sourceUrl.size() <= 2048 &&
+             data.sourceType in ['CLOUDFLARE_R2', 'VPS_JWT', 'P2P_TORRENT', 'LOCAL_SAF'] &&
+             data.releaseGroup is string && data.releaseGroup.size() <= 80 &&
+             data.resolution is string && data.resolution.size() <= 40 &&
+             data.episodeNumber is int && data.episodeNumber >= 0 && data.episodeNumber <= 9999 &&
+             data.anilistId is int && data.anilistId >= 0 && data.anilistId <= 99999999 &&
+             data.coverUrl is string && data.coverUrl.size() <= 1024 &&
+             data.bannerUrl is string && data.bannerUrl.size() <= 1024 &&
+             data.synopsis is string && data.synopsis.size() <= 2000 &&
+             isValidBoundedStringList(data.genres, 12) &&
+             data.mediaKind in ['VIDEO', 'AUDIO'] &&
+             data.lastPositionMs is int && data.lastPositionMs >= 0 && data.lastPositionMs <= 86400000 &&
+             data.durationMs is int && data.durationMs >= 0 && data.durationMs <= 86400000 &&
+             isValidTimestamp(data.createdAt) &&
+             isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidPlaylist(data) {
+      return data.keys().hasAll([
+               'userId', 'name', 'description', 'coverUrl', 'itemIds',
+               'collaborative', 'createdAt', 'updatedAt'
+             ]) &&
+             data.keys().hasOnly([
+               'userId', 'name', 'description', 'coverUrl', 'itemIds',
+               'collaborative', 'createdAt', 'updatedAt'
+             ]) &&
+             data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128 &&
+             data.name is string && data.name.size() >= 1 && data.name.size() <= 100 &&
+             data.description is string && data.description.size() <= 500 &&
+             data.coverUrl is string && data.coverUrl.size() <= 1024 &&
+             isValidBoundedStringList(data.itemIds, 200) &&
+             data.collaborative is bool &&
+             isValidTimestamp(data.createdAt) &&
+             isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidWatchRoom(data) {
+      return data.keys().hasAll([
+               'hostUid', 'hostName', 'roomCode', 'title', 'mode', 'status',
+               'mediaUrl', 'mediaTitle', 'coverUrl', 'playing', 'positionMs',
+               'playbackSpeed', 'lastSyncedByUid', 'e2eeSaltB64', 'memberUids',
+               'createdAt', 'updatedAt'
+             ]) &&
+             data.keys().hasOnly([
+               'hostUid', 'hostName', 'roomCode', 'title', 'mode', 'status',
+               'mediaUrl', 'mediaTitle', 'coverUrl', 'playing', 'positionMs',
+               'playbackSpeed', 'lastSyncedByUid', 'e2eeSaltB64', 'memberUids',
+               'createdAt', 'updatedAt'
+             ]) &&
+             data.hostUid is string && data.hostUid.size() >= 1 && data.hostUid.size() <= 128 &&
+             data.hostName is string && data.hostName.size() >= 1 && data.hostName.size() <= 80 &&
+             data.roomCode is string && data.roomCode.size() >= 4 && data.roomCode.size() <= 12 &&
+             data.title is string && data.title.size() >= 1 && data.title.size() <= 120 &&
+             data.mode in ['CINEMA', 'LISTENING'] &&
+             data.status in ['ACTIVE', 'ENDED'] &&
+             data.mediaUrl is string && data.mediaUrl.size() <= 2048 &&
+             data.mediaTitle is string && data.mediaTitle.size() <= 200 &&
+             data.coverUrl is string && data.coverUrl.size() <= 1024 &&
+             data.playing is bool &&
+             data.positionMs is int && data.positionMs >= 0 && data.positionMs <= 86400000 &&
+             data.playbackSpeed is number && data.playbackSpeed >= 0.25 && data.playbackSpeed <= 4.0 &&
+             data.lastSyncedByUid is string && data.lastSyncedByUid.size() >= 1 && data.lastSyncedByUid.size() <= 128 &&
+             data.e2eeSaltB64 is string && data.e2eeSaltB64.size() >= 1 && data.e2eeSaltB64.size() <= 128 &&
+             data.memberUids is list && data.memberUids.size() >= 1 && data.memberUids.size() <= 20 &&
+             data.memberUids[0] is string &&
+             isValidTimestamp(data.createdAt) &&
+             isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidEncryptedMessage(data) {
+      return data.keys().hasAll([
+               'senderUid', 'senderName', 'ciphertextB64', 'ivB64', 'memberUids', 'createdAt'
+             ]) &&
+             data.keys().hasOnly([
+               'senderUid', 'senderName', 'ciphertextB64', 'ivB64', 'memberUids', 'createdAt'
+             ]) &&
+             data.senderUid is string && data.senderUid == request.auth.uid &&
+             data.senderName is string && data.senderName.size() >= 1 && data.senderName.size() <= 80 &&
+             data.ciphertextB64 is string && data.ciphertextB64.size() >= 1 && data.ciphertextB64.size() <= 4096 &&
+             data.ivB64 is string && data.ivB64.size() >= 1 && data.ivB64.size() <= 64 &&
+             data.memberUids is list && data.memberUids.size() >= 1 && data.memberUids.size() <= 20 &&
+             request.auth.uid in data.memberUids &&
+             isValidTimestamp(data.createdAt);
+    }
+
+    function isValidVoiceParticipant(data, participantUid) {
+      return data.keys().hasAll([
+               'userId', 'displayName', 'muted', 'deafened', 'speakingLevel',
+               'sdpSignal', 'iceCandidate', 'memberUids', 'createdAt', 'updatedAt'
+             ]) &&
+             data.keys().hasOnly([
+               'userId', 'displayName', 'muted', 'deafened', 'speakingLevel',
+               'sdpSignal', 'iceCandidate', 'memberUids', 'createdAt', 'updatedAt'
+             ]) &&
+             data.userId is string && data.userId == participantUid &&
+             data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 80 &&
+             data.muted is bool &&
+             data.deafened is bool &&
+             data.speakingLevel is number && data.speakingLevel >= 0.0 && data.speakingLevel <= 1.0 &&
+             data.sdpSignal is string && data.sdpSignal.size() <= 8192 &&
+             data.iceCandidate is string && data.iceCandidate.size() <= 2048 &&
+             data.memberUids is list && data.memberUids.size() >= 1 && data.memberUids.size() <= 20 &&
+             participantUid in data.memberUids &&
+             isValidTimestamp(data.createdAt) &&
+             isValidTimestamp(data.updatedAt);
+    }
+
+    // --- COLLECTION RULES ---
+
+    match /users/{userId} {
+      allow get: if isOwner(userId) && isValidId(userId);
+      allow list: if false;
+
+      allow create: if isOwner(userId) &&
+                       isValidId(userId) &&
+                       isValidUserProfile(incoming()) &&
+                       incoming().userId == userId;
+
+      allow update: if isOwner(userId) &&
+                       isValidId(userId) &&
+                       isValidUserProfile(incoming()) &&
+                       incoming().userId == existing().userId &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().diff(existing()).affectedKeys().hasOnly([
+                         'displayName', 'themePreset', 'audioReactiveGlow',
+                         'lowEndMode', 'subtitleFontSizeSp', 'subtitleOffsetMs', 'updatedAt'
+                       ]);
+
+      allow delete: if isOwner(userId) && isValidId(userId);
+
+      // User-scoped Library Items
+      match /libraryItems/{itemId} {
+        allow get: if isOwner(userId) && isValidId(itemId);
+        allow list: if isOwner(userId);
+
+        allow create: if isOwner(userId) &&
+                         isValidId(itemId) &&
+                         isValidLibraryItem(incoming()) &&
+                         incoming().userId == userId;
+
+        allow update: if isOwner(userId) &&
+                         isValidId(itemId) &&
+                         isValidLibraryItem(incoming()) &&
+                         incoming().userId == existing().userId &&
+                         incoming().createdAt == existing().createdAt &&
+                         incoming().diff(existing()).affectedKeys().hasOnly([
+                           'title', 'rawFilename', 'sourceUrl', 'sourceType',
+                           'releaseGroup', 'resolution', 'episodeNumber', 'anilistId',
+                           'coverUrl', 'bannerUrl', 'synopsis', 'genres', 'mediaKind',
+                           'lastPositionMs', 'durationMs', 'updatedAt'
+                         ]);
+
+        allow delete: if isOwner(userId) && isValidId(itemId);
+      }
+
+      // User-scoped Cloud Playlists
+      match /playlists/{playlistId} {
+        allow get: if isOwner(userId) && isValidId(playlistId);
+        allow list: if isOwner(userId);
+
+        allow create: if isOwner(userId) &&
+                         isValidId(playlistId) &&
+                         isValidPlaylist(incoming()) &&
+                         incoming().userId == userId;
+
+        allow update: if isOwner(userId) &&
+                         isValidId(playlistId) &&
+                         isValidPlaylist(incoming()) &&
+                         incoming().userId == existing().userId &&
+                         incoming().createdAt == existing().createdAt &&
+                         incoming().diff(existing()).affectedKeys().hasOnly([
+                           'name', 'description', 'coverUrl', 'itemIds',
+                           'collaborative', 'updatedAt'
+                         ]);
+
+        allow delete: if isOwner(userId) && isValidId(playlistId);
+      }
+    }
+
+    // Watch Parties & Collaborative Listening Rooms
+    match /rooms/{roomId} {
+      // Signed-in users with the secret room code (roomId) can look up the room to join it
+      allow get: if isSignedIn() && isValidId(roomId);
+      // List strictly scoped to rooms where the caller is a member
+      allow list: if isSignedIn() && request.auth.uid in resource.data.memberUids;
+
+      allow create: if isSignedIn() &&
+                       isValidId(roomId) &&
+                       isValidWatchRoom(incoming()) &&
+                       incoming().hostUid == request.auth.uid &&
+                       incoming().roomCode == roomId &&
+                       incoming().status == 'ACTIVE' &&
+                       incoming().lastSyncedByUid == request.auth.uid &&
+                       incoming().memberUids.size() == 1 &&
+                       request.auth.uid in incoming().memberUids;
+
+      allow update: if isSignedIn() &&
+                       isValidId(roomId) &&
+                       isValidWatchRoom(incoming()) &&
+                       existing().status != 'ENDED' &&
+                       incoming().hostUid == existing().hostUid &&
+                       incoming().roomCode == existing().roomCode &&
+                       incoming().e2eeSaltB64 == existing().e2eeSaltB64 &&
+                       incoming().createdAt == existing().createdAt && (
+                         // Action 1: Join active room via room code
+                         (
+                           !(request.auth.uid in existing().memberUids) &&
+                           request.auth.uid in incoming().memberUids &&
+                           incoming().memberUids.hasAll(existing().memberUids) &&
+                           incoming().memberUids.size() == existing().memberUids.size() + 1 &&
+                           incoming().diff(existing()).affectedKeys().hasOnly(['memberUids', 'updatedAt'])
+                         ) ||
+                         // Action 2: Non-host member leaves room
+                         (
+                           request.auth.uid in existing().memberUids &&
+                           request.auth.uid != existing().hostUid &&
+                           !(request.auth.uid in incoming().memberUids) &&
+                           existing().memberUids.hasAll(incoming().memberUids) &&
+                           incoming().memberUids.size() == existing().memberUids.size() - 1 &&
+                           incoming().diff(existing()).affectedKeys().hasOnly(['memberUids', 'updatedAt'])
+                         ) ||
+                         // Action 3: Member syncs playback state or media in active room
+                         (
+                           request.auth.uid in existing().memberUids &&
+                           incoming().lastSyncedByUid == request.auth.uid &&
+                           incoming().status == 'ACTIVE' &&
+                           incoming().diff(existing()).affectedKeys().hasOnly([
+                             'playing', 'positionMs', 'playbackSpeed', 'mediaUrl',
+                             'mediaTitle', 'coverUrl', 'lastSyncedByUid', 'updatedAt'
+                           ])
+                         ) ||
+                         // Action 4: Host ends room (terminal lock)
+                         (
+                           request.auth.uid == existing().hostUid &&
+                           incoming().status == 'ENDED' &&
+                           incoming().playing == false &&
+                           incoming().diff(existing()).affectedKeys().hasOnly(['status', 'playing', 'updatedAt'])
+                         )
+                       );
+
+      allow delete: if isSignedIn() && isValidId(roomId) && existing().hostUid == request.auth.uid;
+
+      // E2EE Chat Messages (Denormalized memberUids for O(1) list rules)
+      match /messages/{messageId} {
+        allow get: if isSignedIn() && isValidId(roomId) && isValidId(messageId) &&
+                      request.auth.uid in existing().memberUids;
+        allow list: if isSignedIn() && request.auth.uid in resource.data.memberUids;
+
+        allow create: if isSignedIn() &&
+                         isValidId(roomId) &&
+                         isValidId(messageId) &&
+                         isValidEncryptedMessage(incoming()) &&
+                         exists(/databases/$(database)/documents/rooms/$(roomId)) &&
+                         request.auth.uid in get(/databases/$(database)/documents/rooms/$(roomId)).data.memberUids;
+
+        allow update: if false;
+        allow delete: if isSignedIn() && isValidId(roomId) && isValidId(messageId) &&
+                         existing().senderUid == request.auth.uid;
+      }
+
+      // Voice Lounge Presence & WebRTC Signaling
+      match /voiceParticipants/{participantUid} {
+        allow get: if isSignedIn() && isValidId(roomId) && isValidId(participantUid) &&
+                      request.auth.uid in existing().memberUids;
+        allow list: if isSignedIn() && request.auth.uid in resource.data.memberUids;
+
+        allow create: if isOwner(participantUid) &&
+                         isValidId(roomId) &&
+                         isValidId(participantUid) &&
+                         isValidVoiceParticipant(incoming(), participantUid) &&
+                         exists(/databases/$(database)/documents/rooms/$(roomId)) &&
+                         request.auth.uid in get(/databases/$(database)/documents/rooms/$(roomId)).data.memberUids;
+
+        allow update: if isOwner(participantUid) &&
+                         isValidId(roomId) &&
+                         isValidId(participantUid) &&
+                         isValidVoiceParticipant(incoming(), participantUid) &&
+                         incoming().userId == existing().userId &&
+                         incoming().createdAt == existing().createdAt &&
+                         incoming().diff(existing()).affectedKeys().hasOnly([
+                           'displayName', 'muted', 'deafened', 'speakingLevel',
+                           'sdpSignal', 'iceCandidate', 'memberUids', 'updatedAt'
+                         ]);
+
+        allow delete: if isOwner(participantUid) && isValidId(roomId) && isValidId(participantUid);
+      }
+    }
+  }
+}

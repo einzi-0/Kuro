@@ -1,0 +1,665 @@
+package com.example.data.repository
+
+import android.content.Context
+import com.example.R
+import com.example.data.model.CloudPlaylist
+import com.example.data.model.EncryptedChatMessage
+import com.example.data.model.KuroThemePreset
+import com.example.data.model.LibraryItem
+import com.example.data.model.MediaKind
+import com.example.data.model.MediaSourceType
+import com.example.data.model.UserProfile
+import com.example.data.model.VoiceParticipant
+import com.example.data.model.WatchRoom
+import com.example.data.model.WatchRoomMode
+import com.example.data.network.OperationType
+import com.example.data.network.handleFirestoreError
+import com.google.firebase.Firebase
+import com.google.firebase.auth.auth
+import com.google.firebase.firestore.DocumentSnapshot
+import com.google.firebase.firestore.FieldValue
+import com.google.firebase.firestore.FirebaseFirestore
+import com.google.firebase.firestore.FirebaseFirestoreException
+import com.google.firebase.firestore.snapshots
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.emitAll
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.tasks.await
+import java.util.UUID
+
+class KuroFirestoreRepository(private val db: FirebaseFirestore) {
+
+    constructor(context: Context) : this(
+        FirebaseFirestore.getInstance(
+            context.applicationContext.getString(R.string.firestore_database_id)
+        )
+    )
+
+    private val auth = Firebase.auth
+
+    private fun requireUserId(): String {
+        return auth.currentUser?.uid?.takeIf { it.isNotBlank() }
+            ?: throw IllegalStateException("User must be signed in with Google before accessing Firestore.")
+    }
+
+    private fun sanitizeDocId(raw: String): String {
+        val cleaned = raw.replace(Regex("[^a-zA-Z0-9_\\-]"), "").take(64)
+        return cleaned.ifBlank { UUID.randomUUID().toString().replace("-", "").take(20) }
+    }
+
+    private fun <T> Flow<T>.wrapFirestoreFlow(uid: String, operation: OperationType, path: String): Flow<T> =
+        this.catch { error ->
+            val firestoreError = generateSequence(error) { it.cause }
+                .filterIsInstance<FirebaseFirestoreException>()
+                .firstOrNull()
+            if (firestoreError == null && error is CancellationException) throw error
+            val exceptionToLog = firestoreError ?: (error as? Exception)
+            if (exceptionToLog != null && auth.currentUser?.uid == uid) {
+                handleFirestoreError(exceptionToLog, operation, path)
+            }
+            throw error
+        }
+
+    // --- USER PROFILE ---
+
+    fun observeUserProfile(): Flow<UserProfile?> = flow {
+        val uid = requireUserId()
+        val path = "users/$uid"
+        emitAll(
+            db.collection("users").document(uid)
+                .snapshots()
+                .map { snap ->
+                    if (snap.exists()) {
+                        snap.toObject(UserProfile::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                    } else null
+                }
+                .wrapFirestoreFlow(uid, OperationType.GET, path)
+        )
+    }
+
+    suspend fun ensureUserProfile(
+        displayName: String,
+        themePreset: KuroThemePreset,
+        audioReactiveGlow: Boolean,
+        lowEndMode: Boolean
+    ): Result<Unit> {
+        var path = "users/unknown"
+        return try {
+            val uid = requireUserId()
+            path = "users/$uid"
+            val docRef = db.collection("users").document(uid)
+            val snap = docRef.get().await()
+            if (!snap.exists()) {
+                val safeName = displayName.trim().ifBlank { "Kuro Viewer" }.take(80)
+                val payload = mapOf(
+                    "userId" to uid,
+                    "displayName" to safeName,
+                    "themePreset" to themePreset.name,
+                    "audioReactiveGlow" to audioReactiveGlow,
+                    "lowEndMode" to lowEndMode,
+                    "subtitleFontSizeSp" to 18.0,
+                    "subtitleOffsetMs" to 0L,
+                    "createdAt" to FieldValue.serverTimestamp(),
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+                docRef.set(payload).await()
+            }
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun updateUserPreferences(
+        themePreset: KuroThemePreset? = null,
+        audioReactiveGlow: Boolean? = null,
+        lowEndMode: Boolean? = null,
+        subtitleFontSizeSp: Double? = null,
+        subtitleOffsetMs: Long? = null
+    ): Result<Unit> {
+        var path = "users/unknown"
+        return try {
+            val uid = requireUserId()
+            path = "users/$uid"
+            val updates = mutableMapOf<String, Any>("updatedAt" to FieldValue.serverTimestamp())
+            themePreset?.let { updates["themePreset"] = it.name }
+            audioReactiveGlow?.let { updates["audioReactiveGlow"] = it }
+            lowEndMode?.let { updates["lowEndMode"] = it }
+            subtitleFontSizeSp?.let { updates["subtitleFontSizeSp"] = it.coerceIn(12.0, 40.0) }
+            subtitleOffsetMs?.let { updates["subtitleOffsetMs"] = it.coerceIn(-15000L, 15000L) }
+            db.collection("users").document(uid).update(updates).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
+    // --- LIBRARY ITEMS ---
+
+    fun observeLibraryItems(): Flow<List<LibraryItem>> = flow {
+        val uid = requireUserId()
+        val path = "users/$uid/libraryItems"
+        emitAll(
+            db.collection("users").document(uid).collection("libraryItems")
+                .snapshots()
+                .map { snapshot ->
+                    snapshot.toObjects(LibraryItem::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                        .sortedByDescending { it.updatedAt?.seconds ?: 0L }
+                }
+                .wrapFirestoreFlow(uid, OperationType.LIST, path)
+        )
+    }
+
+    suspend fun addLibraryItem(
+        title: String,
+        rawFilename: String,
+        sourceUrl: String,
+        sourceType: MediaSourceType,
+        releaseGroup: String = "",
+        resolution: String = "",
+        episodeNumber: Int = 0,
+        anilistId: Int = 0,
+        coverUrl: String = "",
+        bannerUrl: String = "",
+        synopsis: String = "",
+        genres: List<String> = emptyList(),
+        mediaKind: MediaKind = MediaKind.VIDEO,
+        customDocId: String? = null
+    ): Result<String> {
+        var path = "users/unknown/libraryItems"
+        return try {
+            val uid = requireUserId()
+            val safeTitle = title.trim().ifBlank { "Untitled Stream" }.take(200)
+            val safeUrl = sourceUrl.trim().take(2048)
+            require(safeUrl.isNotEmpty()) { "Media URL is required" }
+
+            val colRef = db.collection("users").document(uid).collection("libraryItems")
+            val docId = if (customDocId.isNullOrBlank()) {
+                sanitizeDocId("media_${UUID.randomUUID().toString().replace("-", "").take(16)}")
+            } else sanitizeDocId(customDocId)
+            val docRef = colRef.document(docId)
+            path = docRef.path
+
+            val payload = mapOf(
+                "userId" to uid,
+                "title" to safeTitle,
+                "rawFilename" to rawFilename.take(300),
+                "sourceUrl" to safeUrl,
+                "sourceType" to sourceType.name,
+                "releaseGroup" to releaseGroup.take(80),
+                "resolution" to resolution.take(40),
+                "episodeNumber" to episodeNumber.coerceIn(0, 9999),
+                "anilistId" to anilistId.coerceIn(0, 99999999),
+                "coverUrl" to coverUrl.take(1024),
+                "bannerUrl" to bannerUrl.take(1024),
+                "synopsis" to synopsis.take(2000),
+                "genres" to genres.take(12),
+                "mediaKind" to mediaKind.name,
+                "lastPositionMs" to 0L,
+                "durationMs" to 0L,
+                "createdAt" to FieldValue.serverTimestamp(),
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+            docRef.set(payload).await()
+            Result.success(docId)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.CREATE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun updatePlaybackProgress(itemId: String, positionMs: Long, durationMs: Long): Result<Unit> {
+        var path = "users/unknown/libraryItems/$itemId"
+        return try {
+            val uid = requireUserId()
+            val safeId = sanitizeDocId(itemId)
+            val docRef = db.collection("users").document(uid).collection("libraryItems").document(safeId)
+            path = docRef.path
+            docRef.update(
+                mapOf(
+                    "lastPositionMs" to positionMs.coerceIn(0L, 86_400_000L),
+                    "durationMs" to durationMs.coerceIn(0L, 86_400_000L),
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun deleteLibraryItem(itemId: String): Result<Unit> {
+        var path = "users/unknown/libraryItems/$itemId"
+        return try {
+            val uid = requireUserId()
+            val safeId = sanitizeDocId(itemId)
+            val docRef = db.collection("users").document(uid).collection("libraryItems").document(safeId)
+            path = docRef.path
+            docRef.delete().await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.DELETE, path)
+            Result.failure(e)
+        }
+    }
+
+    // --- CLOUD PLAYLISTS ---
+
+    fun observePlaylists(): Flow<List<CloudPlaylist>> = flow {
+        val uid = requireUserId()
+        val path = "users/$uid/playlists"
+        emitAll(
+            db.collection("users").document(uid).collection("playlists")
+                .snapshots()
+                .map { snapshot ->
+                    snapshot.toObjects(CloudPlaylist::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                        .sortedByDescending { it.updatedAt?.seconds ?: 0L }
+                }
+                .wrapFirestoreFlow(uid, OperationType.LIST, path)
+        )
+    }
+
+    suspend fun createPlaylist(
+        name: String,
+        description: String,
+        collaborative: Boolean,
+        itemIds: List<String> = emptyList(),
+        coverUrl: String = "",
+        customDocId: String? = null
+    ): Result<String> {
+        var path = "users/unknown/playlists"
+        return try {
+            val uid = requireUserId()
+            val safeName = name.trim().ifBlank { "Untitled Playlist" }.take(100)
+            val docId = if (customDocId.isNullOrBlank()) {
+                sanitizeDocId("pl_${UUID.randomUUID().toString().replace("-", "").take(14)}")
+            } else sanitizeDocId(customDocId)
+            val docRef = db.collection("users").document(uid).collection("playlists").document(docId)
+            path = docRef.path
+            val payload = mapOf(
+                "userId" to uid,
+                "name" to safeName,
+                "description" to description.trim().take(500),
+                "coverUrl" to coverUrl.take(1024),
+                "itemIds" to itemIds.take(200),
+                "collaborative" to collaborative,
+                "createdAt" to FieldValue.serverTimestamp(),
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+            docRef.set(payload).await()
+            Result.success(docId)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.CREATE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun updatePlaylistItems(playlistId: String, itemIds: List<String>): Result<Unit> {
+        var path = "users/unknown/playlists/$playlistId"
+        return try {
+            val uid = requireUserId()
+            val safeId = sanitizeDocId(playlistId)
+            val docRef = db.collection("users").document(uid).collection("playlists").document(safeId)
+            path = docRef.path
+            docRef.update(
+                mapOf(
+                    "itemIds" to itemIds.distinct().take(200),
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun deletePlaylist(playlistId: String): Result<Unit> {
+        var path = "users/unknown/playlists/$playlistId"
+        return try {
+            val uid = requireUserId()
+            val safeId = sanitizeDocId(playlistId)
+            val docRef = db.collection("users").document(uid).collection("playlists").document(safeId)
+            path = docRef.path
+            docRef.delete().await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.DELETE, path)
+            Result.failure(e)
+        }
+    }
+
+    // --- WATCH PARTIES & COLLABORATIVE LISTENING ROOMS ---
+
+    fun observeMyRooms(): Flow<List<WatchRoom>> = flow {
+        val uid = requireUserId()
+        val path = "rooms"
+        emitAll(
+            db.collection("rooms")
+                .whereArrayContains("memberUids", uid)
+                .snapshots()
+                .map { snapshot ->
+                    snapshot.toObjects(WatchRoom::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                        .filter { it.status == "ACTIVE" }
+                        .sortedByDescending { it.updatedAt?.seconds ?: 0L }
+                }
+                .wrapFirestoreFlow(uid, OperationType.LIST, path)
+        )
+    }
+
+    fun observeRoom(roomCode: String): Flow<WatchRoom?> = flow {
+        val uid = requireUserId()
+        val safeCode = sanitizeDocId(roomCode.uppercase())
+        val path = "rooms/$safeCode"
+        emitAll(
+            db.collection("rooms").document(safeCode)
+                .snapshots()
+                .map { snap ->
+                    if (snap.exists()) {
+                        snap.toObject(WatchRoom::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                    } else null
+                }
+                .wrapFirestoreFlow(uid, OperationType.GET, path)
+        )
+    }
+
+    suspend fun createRoom(
+        roomCode: String,
+        title: String,
+        mode: WatchRoomMode,
+        mediaUrl: String,
+        mediaTitle: String,
+        coverUrl: String,
+        e2eeSaltB64: String,
+        hostDisplayName: String
+    ): Result<String> {
+        val safeCode = sanitizeDocId(roomCode.uppercase()).take(12)
+        val path = "rooms/$safeCode"
+        return try {
+            val uid = requireUserId()
+            require(safeCode.length >= 4) { "Room code must be at least 4 characters" }
+            val payload = mapOf(
+                "hostUid" to uid,
+                "hostName" to hostDisplayName.trim().ifBlank { "Host" }.take(80),
+                "roomCode" to safeCode,
+                "title" to title.trim().ifBlank { "Kuro Party" }.take(120),
+                "mode" to mode.name,
+                "status" to "ACTIVE",
+                "mediaUrl" to mediaUrl.trim().take(2048),
+                "mediaTitle" to mediaTitle.trim().take(200),
+                "coverUrl" to coverUrl.trim().take(1024),
+                "playing" to false,
+                "positionMs" to 0L,
+                "playbackSpeed" to 1.0,
+                "lastSyncedByUid" to uid,
+                "e2eeSaltB64" to e2eeSaltB64.take(128),
+                "memberUids" to listOf(uid),
+                "createdAt" to FieldValue.serverTimestamp(),
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+            db.collection("rooms").document(safeCode).set(payload).await()
+            Result.success(safeCode)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.CREATE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun joinRoomByCode(roomCode: String): Result<WatchRoom> {
+        val safeCode = sanitizeDocId(roomCode.uppercase()).take(12)
+        val path = "rooms/$safeCode"
+        return try {
+            val uid = requireUserId()
+            val docRef = db.collection("rooms").document(safeCode)
+            val snap = docRef.get().await()
+            val room = snap.toObject(WatchRoom::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                ?: return Result.failure(IllegalArgumentException("Room $safeCode not found."))
+            if (room.status == "ENDED") {
+                return Result.failure(IllegalStateException("Room $safeCode has already ended."))
+            }
+            if (uid !in room.memberUids) {
+                val updatedMembers = (room.memberUids + uid).distinct().take(20)
+                docRef.update(
+                    mapOf(
+                        "memberUids" to updatedMembers,
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                ).await()
+                Result.success(room.copy(memberUids = updatedMembers))
+            } else {
+                Result.success(room)
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun syncRoomPlayback(
+        roomCode: String,
+        playing: Boolean,
+        positionMs: Long,
+        playbackSpeed: Double = 1.0,
+        mediaUrl: String? = null,
+        mediaTitle: String? = null,
+        coverUrl: String? = null
+    ): Result<Unit> {
+        val safeCode = sanitizeDocId(roomCode.uppercase())
+        val path = "rooms/$safeCode"
+        return try {
+            val uid = requireUserId()
+            val updates = mutableMapOf<String, Any>(
+                "playing" to playing,
+                "positionMs" to positionMs.coerceIn(0L, 86_400_000L),
+                "playbackSpeed" to playbackSpeed.coerceIn(0.25, 4.0),
+                "lastSyncedByUid" to uid,
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+            mediaUrl?.let { updates["mediaUrl"] = it.take(2048) }
+            mediaTitle?.let { updates["mediaTitle"] = it.take(200) }
+            coverUrl?.let { updates["coverUrl"] = it.take(1024) }
+            db.collection("rooms").document(safeCode).update(updates).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun endRoom(roomCode: String): Result<Unit> {
+        val safeCode = sanitizeDocId(roomCode.uppercase())
+        val path = "rooms/$safeCode"
+        return try {
+            requireUserId()
+            db.collection("rooms").document(safeCode).update(
+                mapOf(
+                    "status" to "ENDED",
+                    "playing" to false,
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
+    // --- E2EE CHAT MESSAGES ---
+
+    fun observeRoomMessages(roomCode: String): Flow<List<EncryptedChatMessage>> = flow {
+        val uid = requireUserId()
+        val safeCode = sanitizeDocId(roomCode.uppercase())
+        val path = "rooms/$safeCode/messages"
+        emitAll(
+            db.collection("rooms").document(safeCode).collection("messages")
+                .whereArrayContains("memberUids", uid)
+                .snapshots()
+                .map { snapshot ->
+                    snapshot.toObjects(
+                        EncryptedChatMessage::class.java,
+                        DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+                    ).sortedBy { it.createdAt?.toDate()?.time ?: 0L }
+                }
+                .wrapFirestoreFlow(uid, OperationType.LIST, path)
+        )
+    }
+
+    suspend fun sendEncryptedMessage(
+        roomCode: String,
+        senderName: String,
+        ciphertextB64: String,
+        ivB64: String,
+        memberUids: List<String>
+    ): Result<Unit> {
+        val safeCode = sanitizeDocId(roomCode.uppercase())
+        val msgId = sanitizeDocId("msg_${UUID.randomUUID().toString().replace("-", "").take(16)}")
+        val path = "rooms/$safeCode/messages/$msgId"
+        return try {
+            val uid = requireUserId()
+            val scopedMembers = (memberUids + uid).distinct().take(20)
+            val payload = mapOf(
+                "senderUid" to uid,
+                "senderName" to senderName.trim().ifBlank { "Member" }.take(80),
+                "ciphertextB64" to ciphertextB64.take(4096),
+                "ivB64" to ivB64.take(64),
+                "memberUids" to scopedMembers,
+                "createdAt" to FieldValue.serverTimestamp()
+            )
+            db.collection("rooms").document(safeCode).collection("messages")
+                .document(msgId).set(payload).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.CREATE, path)
+            Result.failure(e)
+        }
+    }
+
+    // --- DISCORD-STYLE VOICE CHANNEL PRESENCE & WEBRTC SIGNALING ---
+
+    fun observeVoiceParticipants(roomCode: String): Flow<List<VoiceParticipant>> = flow {
+        val uid = requireUserId()
+        val safeCode = sanitizeDocId(roomCode.uppercase())
+        val path = "rooms/$safeCode/voiceParticipants"
+        emitAll(
+            db.collection("rooms").document(safeCode).collection("voiceParticipants")
+                .whereArrayContains("memberUids", uid)
+                .snapshots()
+                .map { snapshot ->
+                    snapshot.toObjects(
+                        VoiceParticipant::class.java,
+                        DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+                    ).sortedBy { it.displayName.lowercase() }
+                }
+                .wrapFirestoreFlow(uid, OperationType.LIST, path)
+        )
+    }
+
+    suspend fun joinOrUpdateVoice(
+        roomCode: String,
+        displayName: String,
+        muted: Boolean,
+        deafened: Boolean,
+        speakingLevel: Double,
+        memberUids: List<String>,
+        sdpSignal: String = "",
+        iceCandidate: String = ""
+    ): Result<Unit> {
+        val safeCode = sanitizeDocId(roomCode.uppercase())
+        var path = "rooms/$safeCode/voiceParticipants/unknown"
+        return try {
+            val uid = requireUserId()
+            path = "rooms/$safeCode/voiceParticipants/$uid"
+            val docRef = db.collection("rooms").document(safeCode)
+                .collection("voiceParticipants").document(uid)
+            val scopedMembers = (memberUids + uid).distinct().take(20)
+            val safeName = displayName.trim().ifBlank { "Listener" }.take(80)
+            val clampedLevel = speakingLevel.coerceIn(0.0, 1.0)
+
+            val snap = docRef.get().await()
+            if (!snap.exists()) {
+                val payload = mapOf(
+                    "userId" to uid,
+                    "displayName" to safeName,
+                    "muted" to muted,
+                    "deafened" to deafened,
+                    "speakingLevel" to clampedLevel,
+                    "sdpSignal" to sdpSignal.take(8192),
+                    "iceCandidate" to iceCandidate.take(2048),
+                    "memberUids" to scopedMembers,
+                    "createdAt" to FieldValue.serverTimestamp(),
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+                docRef.set(payload).await()
+            } else {
+                docRef.update(
+                    mapOf(
+                        "displayName" to safeName,
+                        "muted" to muted,
+                        "deafened" to deafened,
+                        "speakingLevel" to clampedLevel,
+                        "sdpSignal" to sdpSignal.take(8192),
+                        "iceCandidate" to iceCandidate.take(2048),
+                        "memberUids" to scopedMembers,
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                ).await()
+            }
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun leaveVoice(roomCode: String): Result<Unit> {
+        val safeCode = sanitizeDocId(roomCode.uppercase())
+        var path = "rooms/$safeCode/voiceParticipants/unknown"
+        return try {
+            val uid = requireUserId()
+            path = "rooms/$safeCode/voiceParticipants/$uid"
+            db.collection("rooms").document(safeCode)
+                .collection("voiceParticipants").document(uid).delete().await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.DELETE, path)
+            Result.failure(e)
+        }
+    }
+}

@@ -1,0 +1,6 @@
+{
+  "name": "Kuro",
+  "description": "Obsidian-glass minimalist Android media player for Cloudflare R2 & VPS MKV streams with AniList library management, styled ASS/SRT/VTT subtitles, Watch Parties, E2E encrypted chat, voice rooms, casting, and an AES-256 offline vault.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
