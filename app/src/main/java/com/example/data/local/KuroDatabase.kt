@@ -114,18 +114,46 @@ interface OfflineMirrorDao {
     entities = [
         CachedMediaEntity::class,
         LocalPlaylistEntity::class,
-        LocalLibraryEntity::class
+        LocalLibraryEntity::class,
+        R2UploadCheckpointEntity::class
     ],
-    version = 1,
+    version = 2,
     exportSchema = false
 )
 abstract class KuroDatabase : RoomDatabase() {
     abstract fun vaultDao(): VaultDao
     abstract fun offlineMirrorDao(): OfflineMirrorDao
+    abstract fun r2UploadCheckpointDao(): R2UploadCheckpointDao
 
     companion object {
         @Volatile
         private var INSTANCE: KuroDatabase? = null
+
+        val MIGRATION_1_2 = object : androidx.room.migration.Migration(1, 2) {
+            override fun migrate(db: androidx.sqlite.db.SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `r2_upload_checkpoints` (
+                        `roomCode` TEXT NOT NULL,
+                        `mediaId` TEXT NOT NULL,
+                        `uploadId` TEXT NOT NULL,
+                        `contentUri` TEXT NOT NULL,
+                        `fileName` TEXT NOT NULL,
+                        `mimeType` TEXT NOT NULL,
+                        `fileSizeBytes` INTEGER NOT NULL,
+                        `partSizeBytes` INTEGER NOT NULL,
+                        `totalParts` INTEGER NOT NULL,
+                        `completedPartsEncoded` TEXT NOT NULL,
+                        `expiresAtMs` INTEGER NOT NULL,
+                        `status` TEXT NOT NULL,
+                        `createdAtMs` INTEGER NOT NULL,
+                        `updatedAtMs` INTEGER NOT NULL,
+                        PRIMARY KEY(`roomCode`)
+                    )
+                    """.trimIndent()
+                )
+            }
+        }
 
         fun getInstance(context: Context): KuroDatabase {
             return INSTANCE ?: synchronized(this) {
@@ -133,7 +161,11 @@ abstract class KuroDatabase : RoomDatabase() {
                     context.applicationContext,
                     KuroDatabase::class.java,
                     "kuro_offline_vault.db"
-                ).fallbackToDestructiveMigration().build().also { INSTANCE = it }
+                )
+                    .addMigrations(MIGRATION_1_2)
+                    .fallbackToDestructiveMigration()
+                    .build()
+                    .also { INSTANCE = it }
             }
         }
     }

@@ -66,15 +66,18 @@ fun SettingsScreen(
     onSignOutClicked: () -> Unit
 ) {
     val prefs by viewModel.prefs.collectAsStateWithLifecycle()
+    val workerHealthStatus by viewModel.workerHealthStatus.collectAsStateWithLifecycle()
     val user = Firebase.auth.currentUser
 
     var r2Url by remember { mutableStateOf(prefs.serverConfig.r2BaseUrl) }
+    var r2WorkerUrl by remember { mutableStateOf(prefs.serverConfig.r2WorkerBaseUrl) }
     var vpsUrl by remember { mutableStateOf(prefs.serverConfig.vpsBaseUrl) }
     var p2pUrl by remember { mutableStateOf(prefs.serverConfig.p2pBridgeUrl) }
     var jwtToken by remember { mutableStateOf(prefs.serverConfig.jwtToken) }
 
     LaunchedEffect(prefs.serverConfig) {
         if (r2Url.isEmpty()) r2Url = prefs.serverConfig.r2BaseUrl
+        if (r2WorkerUrl.isEmpty()) r2WorkerUrl = prefs.serverConfig.r2WorkerBaseUrl
         if (vpsUrl.isEmpty()) vpsUrl = prefs.serverConfig.vpsBaseUrl
         if (p2pUrl.isEmpty()) p2pUrl = prefs.serverConfig.p2pBridgeUrl
         if (jwtToken.isEmpty()) jwtToken = prefs.serverConfig.jwtToken
@@ -210,9 +213,37 @@ fun SettingsScreen(
                     )
 
                     OutlinedTextField(
+                        value = r2WorkerUrl,
+                        onValueChange = { r2WorkerUrl = it },
+                        label = { Text("Cloudflare R2 Watch-Party Worker URL") },
+                        placeholder = { Text("https://kuro-r2-worker.your-subdomain.workers.dev") },
+                        supportingText = {
+                            Text(
+                                workerHealthStatus
+                                    ?: "Authenticates via your Google/Firebase session for direct R2 uploads & signed streaming"
+                            )
+                        },
+                        singleLine = true,
+                        shape = RoundedCornerShape(20.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("r2_worker_url_input")
+                    )
+
+                    OutlinedButton(
+                        onClick = { viewModel.testR2WorkerConnection(r2WorkerUrl) },
+                        shape = RoundedCornerShape(18.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("test_r2_worker_button")
+                    ) {
+                        Text("Test R2 Worker Connection")
+                    }
+
+                    OutlinedTextField(
                         value = r2Url,
                         onValueChange = { r2Url = it },
-                        label = { Text("Cloudflare R2 Public / Worker Base URL") },
+                        label = { Text("Legacy Static Cloudflare R2 Base URL (optional)") },
                         placeholder = { Text("https://media.your-r2-domain.dev") },
                         singleLine = true,
                         shape = RoundedCornerShape(20.dp),
@@ -255,6 +286,7 @@ fun SettingsScreen(
                             viewModel.saveServerConfig(
                                 ServerConfig(
                                     r2BaseUrl = r2Url,
+                                    r2WorkerBaseUrl = r2WorkerUrl,
                                     vpsBaseUrl = vpsUrl,
                                     p2pBridgeUrl = p2pUrl,
                                     jwtToken = jwtToken
@@ -273,7 +305,7 @@ fun SettingsScreen(
             }
         }
 
-        // Signed-in Google Account Card
+        // Signed-in Google Account or Guest Session Card
         item {
             GlassCard(modifier = Modifier.fillMaxWidth()) {
                 Row(
@@ -282,22 +314,40 @@ fun SettingsScreen(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
-                        Text(user?.displayName ?: "Signed-in Account", style = MaterialTheme.typography.titleMedium)
                         Text(
-                            text = user?.email ?: "Google Auth Active",
+                            text = if (viewModel.isGuestSession) {
+                                "${viewModel.currentDisplayName()} (Guest)"
+                            } else {
+                                user?.displayName ?: viewModel.currentDisplayName()
+                            },
+                            style = MaterialTheme.typography.titleMedium
+                        )
+                        Text(
+                            text = if (viewModel.isGuestSession) {
+                                "Quick Join Guest Mode • Sign in with Google to host rooms & sync library"
+                            } else {
+                                user?.email ?: "Google Auth Active"
+                            },
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
+                    Spacer(Modifier.width(10.dp))
                     OutlinedButton(
                         onClick = onSignOutClicked,
                         shape = RoundedCornerShape(20.dp),
-                        colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.error),
+                        colors = ButtonDefaults.outlinedButtonColors(
+                            contentColor = if (viewModel.isGuestSession) {
+                                MaterialTheme.colorScheme.primary
+                            } else {
+                                MaterialTheme.colorScheme.error
+                            }
+                        ),
                         modifier = Modifier.testTag("sign_out_button")
                     ) {
                         Icon(Icons.AutoMirrored.Rounded.Logout, contentDescription = null)
                         Spacer(Modifier.width(6.dp))
-                        Text("Sign Out")
+                        Text(if (viewModel.isGuestSession) "Sign In" else "Sign Out")
                     }
                 }
             }

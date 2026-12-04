@@ -99,6 +99,21 @@
         "lastSyncedByUid": { "type": "string", "description": "UID of member who emitted the latest sync pulse." },
         "e2eeSaltB64": { "type": "string", "description": "Base64 salt for room E2EE key derivation." },
         "memberUids": { "type": "array", "description": "Bounded list of current room participant UIDs (max 20)." },
+        "mediaSourceType": {
+          "type": "string",
+          "enum": ["DIRECT", "R2_SHARED"],
+          "description": "Optional media delivery mode: DIRECT URL or R2_SHARED presigned watch-party media."
+        },
+        "r2MediaId": { "type": "string", "description": "Opaque Worker-generated media UUID for R2_SHARED sessions." },
+        "r2Status": {
+          "type": "string",
+          "enum": ["NONE", "UPLOADING", "READY", "FAILED", "DELETED"],
+          "description": "Lifecycle state of the host-uploaded R2 shared media."
+        },
+        "r2FileName": { "type": "string", "description": "Sanitized original filename for R2 shared media (no local URIs)." },
+        "r2MimeType": { "type": "string", "description": "Verified media MIME type." },
+        "r2FileSizeBytes": { "type": "integer", "description": "Verified uploaded file size in bytes." },
+        "r2ExpiresAtMs": { "type": "integer", "description": "Epoch milliseconds when temporary R2 retention expires." },
         "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp written with FieldValue.serverTimestamp()." },
         "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp written with FieldValue.serverTimestamp()." }
       },

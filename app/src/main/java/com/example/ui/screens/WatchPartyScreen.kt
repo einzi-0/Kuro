@@ -80,6 +80,7 @@ import com.example.data.model.WatchRoomMode
 import com.example.ui.components.AudioSpectrumBars
 import com.example.ui.components.GlassCard
 import com.example.ui.components.GlassTagPill
+import com.example.ui.components.R2UploadProgressCard
 import com.example.viewmodel.KuroViewModel
 
 @Composable
@@ -94,6 +95,8 @@ fun WatchPartyScreen(
     val chatMessages by viewModel.chatMessages.collectAsStateWithLifecycle()
     val voiceParticipants by viewModel.voiceParticipants.collectAsStateWithLifecycle()
     val playerSnap by viewModel.playerState.collectAsStateWithLifecycle()
+    val r2UploadState by viewModel.r2UploadState.collectAsStateWithLifecycle()
+    val prefs by viewModel.prefs.collectAsStateWithLifecycle()
 
     val isInVoice by viewModel.voiceController.isInVoice.collectAsStateWithLifecycle()
     val isMuted by viewModel.voiceController.isMuted.collectAsStateWithLifecycle()
@@ -109,6 +112,14 @@ fun WatchPartyScreen(
         contract = ActivityResultContracts.RequestPermission()
     ) { granted ->
         viewModel.joinVoiceChannel(hasMicPermission = granted)
+    }
+
+    val localVideoPickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            viewModel.startLocalVideoUploadToRoom(uri)
+        }
     }
 
     val libraryItems = (libraryState as? UiState.Success)?.data.orEmpty()
@@ -297,6 +308,25 @@ fun WatchPartyScreen(
                         }
                     }
                 }
+            }
+
+            // Direct-to-Cloudflare-R2 Shared Watch-Party Media Panel
+            item {
+                R2UploadProgressCard(
+                    room = room,
+                    uploadState = r2UploadState,
+                    isHost = room.hostUid == viewModel.currentUserId,
+                    workerConfigured = prefs.serverConfig.r2WorkerBaseUrl.isNotBlank(),
+                    onPickLocalVideo = {
+                        localVideoPickerLauncher.launch(
+                            arrayOf("video/*", "audio/*", "application/octet-stream")
+                        )
+                    },
+                    onPauseUpload = { viewModel.pauseRoomR2Upload() },
+                    onResumeUpload = { viewModel.resumeRoomR2Upload() },
+                    onCancelUpload = { viewModel.cancelRoomR2Upload() },
+                    onDeleteR2Media = { viewModel.deleteRoomR2Media() }
+                )
             }
 
             // Discord-like Voice Channel Panel
@@ -562,11 +592,34 @@ fun WatchPartyScreen(
                 }
             }
 
-            // Join Existing Room by Invite Code
+            // Join Existing Room by Invite Code + Display Name
             item {
                 GlassCard(modifier = Modifier.fillMaxWidth()) {
+                    var nameInput by remember(prefs.displayName) {
+                        mutableStateOf(viewModel.currentDisplayName())
+                    }
                     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                        Text("Join via Invite Code", style = MaterialTheme.typography.titleLarge)
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text("Join via Invite Code", style = MaterialTheme.typography.titleLarge)
+                            if (viewModel.isGuestSession) {
+                                GlassTagPill("GUEST MODE", accent = MaterialTheme.colorScheme.secondary)
+                            }
+                        }
+                        OutlinedTextField(
+                            value = nameInput,
+                            onValueChange = { nameInput = it.take(36) },
+                            label = { Text("Your Display Name in Room") },
+                            placeholder = { Text("e.g. Akira") },
+                            singleLine = true,
+                            shape = RoundedCornerShape(20.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("party_display_name_input")
+                        )
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             verticalAlignment = Alignment.CenterVertically,
@@ -584,7 +637,12 @@ fun WatchPartyScreen(
                                     .testTag("join_room_code_input")
                             )
                             Button(
-                                onClick = { viewModel.joinWatchRoom(joinCodeInput, passphraseInput) },
+                                onClick = {
+                                    if (nameInput.isNotBlank() && nameInput.trim() != prefs.displayName) {
+                                        viewModel.updateDisplayName(nameInput.trim())
+                                    }
+                                    viewModel.joinWatchRoom(joinCodeInput, passphraseInput)
+                                },
                                 shape = RoundedCornerShape(20.dp),
                                 modifier = Modifier
                                     .height(54.dp)

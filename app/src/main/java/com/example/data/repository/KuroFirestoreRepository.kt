@@ -8,9 +8,11 @@ import com.example.data.model.KuroThemePreset
 import com.example.data.model.LibraryItem
 import com.example.data.model.MediaKind
 import com.example.data.model.MediaSourceType
+import com.example.data.model.R2MediaStatus
 import com.example.data.model.UserProfile
 import com.example.data.model.VoiceParticipant
 import com.example.data.model.WatchRoom
+import com.example.data.model.WatchRoomMediaSource
 import com.example.data.model.WatchRoomMode
 import com.example.data.network.OperationType
 import com.example.data.network.handleFirestoreError
@@ -30,19 +32,29 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.tasks.await
 import java.util.UUID
 
-class KuroFirestoreRepository(private val db: FirebaseFirestore) {
+class KuroFirestoreRepository(
+    private val db: FirebaseFirestore,
+    private val sessionUserId: String = ""
+) {
 
-    constructor(context: Context) : this(
+    constructor(context: Context, sessionUserId: String = "") : this(
         FirebaseFirestore.getInstance(
             context.applicationContext.getString(R.string.firestore_database_id)
-        )
+        ),
+        sessionUserId
     )
 
     private val auth = Firebase.auth
 
     private fun requireUserId(): String {
         return auth.currentUser?.uid?.takeIf { it.isNotBlank() }
-            ?: throw IllegalStateException("User must be signed in with Google before accessing Firestore.")
+            ?: throw IllegalStateException("User must be signed in with Google before accessing personal cloud data.")
+    }
+
+    private fun requireActorId(): String {
+        return auth.currentUser?.uid?.takeIf { it.isNotBlank() }
+            ?: sessionUserId.takeIf { it.isNotBlank() }
+            ?: throw IllegalStateException("Sign in with Google or pick a guest display name to join a Watch Room.")
     }
 
     private fun sanitizeDocId(raw: String): String {
@@ -57,7 +69,8 @@ class KuroFirestoreRepository(private val db: FirebaseFirestore) {
                 .firstOrNull()
             if (firestoreError == null && error is CancellationException) throw error
             val exceptionToLog = firestoreError ?: (error as? Exception)
-            if (exceptionToLog != null && auth.currentUser?.uid == uid) {
+            val activeActor = auth.currentUser?.uid ?: sessionUserId
+            if (exceptionToLog != null && activeActor == uid) {
                 handleFirestoreError(exceptionToLog, operation, path)
             }
             throw error
@@ -354,7 +367,7 @@ class KuroFirestoreRepository(private val db: FirebaseFirestore) {
     // --- WATCH PARTIES & COLLABORATIVE LISTENING ROOMS ---
 
     fun observeMyRooms(): Flow<List<WatchRoom>> = flow {
-        val uid = requireUserId()
+        val uid = requireActorId()
         val path = "rooms"
         emitAll(
             db.collection("rooms")
@@ -370,7 +383,7 @@ class KuroFirestoreRepository(private val db: FirebaseFirestore) {
     }
 
     fun observeRoom(roomCode: String): Flow<WatchRoom?> = flow {
-        val uid = requireUserId()
+        val uid = requireActorId()
         val safeCode = sanitizeDocId(roomCode.uppercase())
         val path = "rooms/$safeCode"
         emitAll(
@@ -400,6 +413,7 @@ class KuroFirestoreRepository(private val db: FirebaseFirestore) {
         return try {
             val uid = requireUserId()
             require(safeCode.length >= 4) { "Room code must be at least 4 characters" }
+            val sanitizedMediaUrl = sanitizeSharedMediaUrl(mediaUrl)
             val payload = mapOf(
                 "hostUid" to uid,
                 "hostName" to hostDisplayName.trim().ifBlank { "Host" }.take(80),
@@ -407,15 +421,22 @@ class KuroFirestoreRepository(private val db: FirebaseFirestore) {
                 "title" to title.trim().ifBlank { "Kuro Party" }.take(120),
                 "mode" to mode.name,
                 "status" to "ACTIVE",
-                "mediaUrl" to mediaUrl.trim().take(2048),
-                "mediaTitle" to mediaTitle.trim().take(200),
-                "coverUrl" to coverUrl.trim().take(1024),
+                "mediaUrl" to sanitizedMediaUrl,
+                "mediaTitle" to if (sanitizedMediaUrl.isNotBlank()) mediaTitle.trim().take(200) else "",
+                "coverUrl" to if (sanitizedMediaUrl.isNotBlank()) coverUrl.trim().take(1024) else "",
                 "playing" to false,
                 "positionMs" to 0L,
                 "playbackSpeed" to 1.0,
                 "lastSyncedByUid" to uid,
                 "e2eeSaltB64" to e2eeSaltB64.take(128),
                 "memberUids" to listOf(uid),
+                "mediaSourceType" to WatchRoomMediaSource.DIRECT.name,
+                "r2MediaId" to "",
+                "r2Status" to R2MediaStatus.NONE.name,
+                "r2FileName" to "",
+                "r2MimeType" to "",
+                "r2FileSizeBytes" to 0L,
+                "r2ExpiresAtMs" to 0L,
                 "createdAt" to FieldValue.serverTimestamp(),
                 "updatedAt" to FieldValue.serverTimestamp()
             )
@@ -433,7 +454,7 @@ class KuroFirestoreRepository(private val db: FirebaseFirestore) {
         val safeCode = sanitizeDocId(roomCode.uppercase()).take(12)
         val path = "rooms/$safeCode"
         return try {
-            val uid = requireUserId()
+            val uid = requireActorId()
             val docRef = db.collection("rooms").document(safeCode)
             val snap = docRef.get().await()
             val room = snap.toObject(WatchRoom::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
@@ -473,7 +494,7 @@ class KuroFirestoreRepository(private val db: FirebaseFirestore) {
         val safeCode = sanitizeDocId(roomCode.uppercase())
         val path = "rooms/$safeCode"
         return try {
-            val uid = requireUserId()
+            val uid = requireActorId()
             val updates = mutableMapOf<String, Any>(
                 "playing" to playing,
                 "positionMs" to positionMs.coerceIn(0L, 86_400_000L),
@@ -481,7 +502,7 @@ class KuroFirestoreRepository(private val db: FirebaseFirestore) {
                 "lastSyncedByUid" to uid,
                 "updatedAt" to FieldValue.serverTimestamp()
             )
-            mediaUrl?.let { updates["mediaUrl"] = it.take(2048) }
+            mediaUrl?.let { updates["mediaUrl"] = sanitizeSharedMediaUrl(it) }
             mediaTitle?.let { updates["mediaTitle"] = it.take(200) }
             coverUrl?.let { updates["coverUrl"] = it.take(1024) }
             db.collection("rooms").document(safeCode).update(updates).await()
@@ -494,18 +515,49 @@ class KuroFirestoreRepository(private val db: FirebaseFirestore) {
         }
     }
 
-    suspend fun endRoom(roomCode: String): Result<Unit> {
+    /**
+     * Host-only update for Cloudflare R2 shared media lifecycle in an active WatchRoom.
+     * Never writes local `content://` URIs or presigned tokens to Firestore.
+     */
+    suspend fun updateRoomR2MediaState(
+        roomCode: String,
+        mediaSourceType: WatchRoomMediaSource,
+        r2MediaId: String,
+        r2Status: R2MediaStatus,
+        r2FileName: String,
+        r2MimeType: String,
+        r2FileSizeBytes: Long,
+        r2ExpiresAtMs: Long,
+        mediaTitle: String? = null,
+        coverUrl: String? = null,
+        resetPlayback: Boolean = false
+    ): Result<Unit> {
         val safeCode = sanitizeDocId(roomCode.uppercase())
         val path = "rooms/$safeCode"
         return try {
-            requireUserId()
-            db.collection("rooms").document(safeCode).update(
-                mapOf(
-                    "status" to "ENDED",
-                    "playing" to false,
-                    "updatedAt" to FieldValue.serverTimestamp()
-                )
-            ).await()
+            val uid = requireUserId()
+            val updates = mutableMapOf<String, Any>(
+                "mediaSourceType" to mediaSourceType.name,
+                "r2MediaId" to sanitizeDocId(r2MediaId).take(64).let { if (r2MediaId.isBlank()) "" else it },
+                "r2Status" to r2Status.name,
+                "r2FileName" to r2FileName.trim().take(255),
+                "r2MimeType" to r2MimeType.trim().take(80),
+                "r2FileSizeBytes" to r2FileSizeBytes.coerceIn(0L, 21_474_836_480L),
+                "r2ExpiresAtMs" to r2ExpiresAtMs.coerceAtLeast(0L),
+                "lastSyncedByUid" to uid,
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+            if (mediaSourceType == WatchRoomMediaSource.R2_SHARED) {
+                updates["mediaUrl"] = ""
+            }
+            mediaTitle?.let { updates["mediaTitle"] = it.trim().take(200) }
+            coverUrl?.let { updates["coverUrl"] = it.trim().take(1024) }
+            if (resetPlayback) {
+                updates["playing"] = false
+                updates["positionMs"] = 0L
+                updates["playbackSpeed"] = 1.0
+            }
+            db.collection("rooms").document(safeCode).update(updates).await()
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
@@ -515,10 +567,44 @@ class KuroFirestoreRepository(private val db: FirebaseFirestore) {
         }
     }
 
+    suspend fun endRoom(roomCode: String, markR2Deleted: Boolean = false): Result<Unit> {
+        val safeCode = sanitizeDocId(roomCode.uppercase())
+        val path = "rooms/$safeCode"
+        return try {
+            requireUserId()
+            val updates = mutableMapOf<String, Any>(
+                "status" to "ENDED",
+                "playing" to false,
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+            if (markR2Deleted) {
+                updates["r2Status"] = R2MediaStatus.DELETED.name
+            }
+            db.collection("rooms").document(safeCode).update(updates).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
+    private fun sanitizeSharedMediaUrl(rawUrl: String): String {
+        val trimmed = rawUrl.trim().take(2048)
+        return if (trimmed.startsWith("content://", ignoreCase = true) ||
+            trimmed.startsWith("file://", ignoreCase = true)
+        ) {
+            ""
+        } else {
+            trimmed
+        }
+    }
+
     // --- E2EE CHAT MESSAGES ---
 
     fun observeRoomMessages(roomCode: String): Flow<List<EncryptedChatMessage>> = flow {
-        val uid = requireUserId()
+        val uid = requireActorId()
         val safeCode = sanitizeDocId(roomCode.uppercase())
         val path = "rooms/$safeCode/messages"
         emitAll(
@@ -546,7 +632,7 @@ class KuroFirestoreRepository(private val db: FirebaseFirestore) {
         val msgId = sanitizeDocId("msg_${UUID.randomUUID().toString().replace("-", "").take(16)}")
         val path = "rooms/$safeCode/messages/$msgId"
         return try {
-            val uid = requireUserId()
+            val uid = requireActorId()
             val scopedMembers = (memberUids + uid).distinct().take(20)
             val payload = mapOf(
                 "senderUid" to uid,
@@ -570,7 +656,7 @@ class KuroFirestoreRepository(private val db: FirebaseFirestore) {
     // --- DISCORD-STYLE VOICE CHANNEL PRESENCE & WEBRTC SIGNALING ---
 
     fun observeVoiceParticipants(roomCode: String): Flow<List<VoiceParticipant>> = flow {
-        val uid = requireUserId()
+        val uid = requireActorId()
         val safeCode = sanitizeDocId(roomCode.uppercase())
         val path = "rooms/$safeCode/voiceParticipants"
         emitAll(
@@ -600,7 +686,7 @@ class KuroFirestoreRepository(private val db: FirebaseFirestore) {
         val safeCode = sanitizeDocId(roomCode.uppercase())
         var path = "rooms/$safeCode/voiceParticipants/unknown"
         return try {
-            val uid = requireUserId()
+            val uid = requireActorId()
             path = "rooms/$safeCode/voiceParticipants/$uid"
             val docRef = db.collection("rooms").document(safeCode)
                 .collection("voiceParticipants").document(uid)
@@ -650,7 +736,7 @@ class KuroFirestoreRepository(private val db: FirebaseFirestore) {
         val safeCode = sanitizeDocId(roomCode.uppercase())
         var path = "rooms/$safeCode/voiceParticipants/unknown"
         return try {
-            val uid = requireUserId()
+            val uid = requireActorId()
             path = "rooms/$safeCode/voiceParticipants/$uid"
             db.collection("rooms").document(safeCode)
                 .collection("voiceParticipants").document(uid).delete().await()

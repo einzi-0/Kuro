@@ -21,6 +21,10 @@ service cloud.firestore {
       return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
     }
 
+    function isValidGuestId(id) {
+      return id is string && id.matches('^guest_[a-zA-Z0-9_\\-]{6,48}$');
+    }
+
     function incoming() {
       return request.resource.data;
     }
@@ -124,6 +128,8 @@ service cloud.firestore {
                'hostUid', 'hostName', 'roomCode', 'title', 'mode', 'status',
                'mediaUrl', 'mediaTitle', 'coverUrl', 'playing', 'positionMs',
                'playbackSpeed', 'lastSyncedByUid', 'e2eeSaltB64', 'memberUids',
+               'mediaSourceType', 'r2MediaId', 'r2Status', 'r2FileName',
+               'r2MimeType', 'r2FileSizeBytes', 'r2ExpiresAtMs',
                'createdAt', 'updatedAt'
              ]) &&
              data.hostUid is string && data.hostUid.size() >= 1 && data.hostUid.size() <= 128 &&
@@ -133,6 +139,7 @@ service cloud.firestore {
              data.mode in ['CINEMA', 'LISTENING'] &&
              data.status in ['ACTIVE', 'ENDED'] &&
              data.mediaUrl is string && data.mediaUrl.size() <= 2048 &&
+             !data.mediaUrl.matches('^(content|file)://.*') &&
              data.mediaTitle is string && data.mediaTitle.size() <= 200 &&
              data.coverUrl is string && data.coverUrl.size() <= 1024 &&
              data.playing is bool &&
@@ -142,6 +149,13 @@ service cloud.firestore {
              data.e2eeSaltB64 is string && data.e2eeSaltB64.size() >= 1 && data.e2eeSaltB64.size() <= 128 &&
              data.memberUids is list && data.memberUids.size() >= 1 && data.memberUids.size() <= 20 &&
              data.memberUids[0] is string &&
+             (!('mediaSourceType' in data) || data.mediaSourceType in ['DIRECT', 'R2_SHARED']) &&
+             (!('r2MediaId' in data) || (data.r2MediaId is string && data.r2MediaId.size() <= 64 && data.r2MediaId.matches('^[a-zA-Z0-9_\\-]*$'))) &&
+             (!('r2Status' in data) || data.r2Status in ['NONE', 'UPLOADING', 'READY', 'FAILED', 'DELETED']) &&
+             (!('r2FileName' in data) || (data.r2FileName is string && data.r2FileName.size() <= 255)) &&
+             (!('r2MimeType' in data) || (data.r2MimeType is string && data.r2MimeType.size() <= 80)) &&
+             (!('r2FileSizeBytes' in data) || (data.r2FileSizeBytes is int && data.r2FileSizeBytes >= 0 && data.r2FileSizeBytes <= 21474836480)) &&
+             (!('r2ExpiresAtMs' in data) || (data.r2ExpiresAtMs is int && data.r2ExpiresAtMs >= 0)) &&
              isValidTimestamp(data.createdAt) &&
              isValidTimestamp(data.updatedAt);
     }
@@ -153,12 +167,16 @@ service cloud.firestore {
              data.keys().hasOnly([
                'senderUid', 'senderName', 'ciphertextB64', 'ivB64', 'memberUids', 'createdAt'
              ]) &&
-             data.senderUid is string && data.senderUid == request.auth.uid &&
+             data.senderUid is string &&
+             (
+               (isSignedIn() && data.senderUid == request.auth.uid) ||
+               (request.auth == null && isValidGuestId(data.senderUid))
+             ) &&
              data.senderName is string && data.senderName.size() >= 1 && data.senderName.size() <= 80 &&
              data.ciphertextB64 is string && data.ciphertextB64.size() >= 1 && data.ciphertextB64.size() <= 4096 &&
              data.ivB64 is string && data.ivB64.size() >= 1 && data.ivB64.size() <= 64 &&
              data.memberUids is list && data.memberUids.size() >= 1 && data.memberUids.size() <= 20 &&
-             request.auth.uid in data.memberUids &&
+             data.senderUid in data.memberUids &&
              isValidTimestamp(data.createdAt);
     }
 
@@ -258,9 +276,12 @@ service cloud.firestore {
 
     // Watch Parties & Collaborative Listening Rooms
     match /rooms/{roomId} {
-      // Signed-in users with the secret room code (roomId) can look up the room to join it
-      allow get: if isSignedIn() && isValidId(roomId);
-      // List strictly scoped to rooms where the caller is a member
+      // Signed-in users or guest viewers with the secret room code (roomId) of an existing ACTIVE room can read it
+      allow get: if isValidId(roomId) && (
+                   isSignedIn() ||
+                   (request.auth == null && resource != null && resource.data.status == 'ACTIVE')
+                 );
+      // List strictly scoped to signed-in members
       allow list: if isSignedIn() && request.auth.uid in resource.data.memberUids;
 
       allow create: if isSignedIn() &&
@@ -273,47 +294,85 @@ service cloud.firestore {
                        incoming().memberUids.size() == 1 &&
                        request.auth.uid in incoming().memberUids;
 
-      allow update: if isSignedIn() &&
-                       isValidId(roomId) &&
+      allow update: if isValidId(roomId) &&
                        isValidWatchRoom(incoming()) &&
                        existing().status != 'ENDED' &&
                        incoming().hostUid == existing().hostUid &&
                        incoming().roomCode == existing().roomCode &&
                        incoming().e2eeSaltB64 == existing().e2eeSaltB64 &&
                        incoming().createdAt == existing().createdAt && (
-                         // Action 1: Join active room via room code
                          (
-                           !(request.auth.uid in existing().memberUids) &&
-                           request.auth.uid in incoming().memberUids &&
-                           incoming().memberUids.hasAll(existing().memberUids) &&
-                           incoming().memberUids.size() == existing().memberUids.size() + 1 &&
-                           incoming().diff(existing()).affectedKeys().hasOnly(['memberUids', 'updatedAt'])
+                           isSignedIn() && (
+                             // Action 1: Signed-in user joins active room via room code
+                             (
+                               !(request.auth.uid in existing().memberUids) &&
+                               request.auth.uid in incoming().memberUids &&
+                               incoming().memberUids.hasAll(existing().memberUids) &&
+                               incoming().memberUids.size() == existing().memberUids.size() + 1 &&
+                               incoming().diff(existing()).affectedKeys().hasOnly(['memberUids', 'updatedAt'])
+                             ) ||
+                             // Action 2: Non-host member leaves room
+                             (
+                               request.auth.uid in existing().memberUids &&
+                               request.auth.uid != existing().hostUid &&
+                               !(request.auth.uid in incoming().memberUids) &&
+                               existing().memberUids.hasAll(incoming().memberUids) &&
+                               incoming().memberUids.size() == existing().memberUids.size() - 1 &&
+                               incoming().diff(existing()).affectedKeys().hasOnly(['memberUids', 'updatedAt'])
+                             ) ||
+                             // Action 3a: Member syncs playback state or direct media in active room
+                             (
+                               request.auth.uid in existing().memberUids &&
+                               incoming().lastSyncedByUid == request.auth.uid &&
+                               incoming().status == 'ACTIVE' &&
+                               incoming().diff(existing()).affectedKeys().hasOnly([
+                                 'playing', 'positionMs', 'playbackSpeed', 'mediaUrl',
+                                 'mediaTitle', 'coverUrl', 'lastSyncedByUid', 'updatedAt'
+                               ])
+                             ) ||
+                             // Action 3b: Host binds, updates, or clears R2 shared media for the room
+                             (
+                               request.auth.uid == existing().hostUid &&
+                               incoming().lastSyncedByUid == request.auth.uid &&
+                               incoming().status == 'ACTIVE' &&
+                               incoming().diff(existing()).affectedKeys().hasOnly([
+                                 'mediaSourceType', 'r2MediaId', 'r2Status', 'r2FileName',
+                                 'r2MimeType', 'r2FileSizeBytes', 'r2ExpiresAtMs',
+                                 'mediaUrl', 'mediaTitle', 'coverUrl',
+                                 'playing', 'positionMs', 'playbackSpeed',
+                                 'lastSyncedByUid', 'updatedAt'
+                               ])
+                             ) ||
+                             // Action 4: Host ends room (terminal lock; optionally marks R2 media DELETED)
+                             (
+                               request.auth.uid == existing().hostUid &&
+                               incoming().status == 'ENDED' &&
+                               incoming().playing == false &&
+                               (!('r2Status' in incoming()) || incoming().r2Status in ['NONE', 'DELETED', 'FAILED']) &&
+                               incoming().diff(existing()).affectedKeys().hasOnly(['status', 'playing', 'r2Status', 'updatedAt'])
+                             )
+                           )
                          ) ||
-                         // Action 2: Non-host member leaves room
                          (
-                           request.auth.uid in existing().memberUids &&
-                           request.auth.uid != existing().hostUid &&
-                           !(request.auth.uid in incoming().memberUids) &&
-                           existing().memberUids.hasAll(incoming().memberUids) &&
-                           incoming().memberUids.size() == existing().memberUids.size() - 1 &&
-                           incoming().diff(existing()).affectedKeys().hasOnly(['memberUids', 'updatedAt'])
-                         ) ||
-                         // Action 3: Member syncs playback state or media in active room
-                         (
-                           request.auth.uid in existing().memberUids &&
-                           incoming().lastSyncedByUid == request.auth.uid &&
-                           incoming().status == 'ACTIVE' &&
-                           incoming().diff(existing()).affectedKeys().hasOnly([
-                             'playing', 'positionMs', 'playbackSpeed', 'mediaUrl',
-                             'mediaTitle', 'coverUrl', 'lastSyncedByUid', 'updatedAt'
-                           ])
-                         ) ||
-                         // Action 4: Host ends room (terminal lock)
-                         (
-                           request.auth.uid == existing().hostUid &&
-                           incoming().status == 'ENDED' &&
-                           incoming().playing == false &&
-                           incoming().diff(existing()).affectedKeys().hasOnly(['status', 'playing', 'updatedAt'])
+                           request.auth == null && (
+                             // Action 1g: Guest viewer joins active room by display name (adds 1 valid guest_... ID)
+                             (
+                               incoming().memberUids.hasAll(existing().memberUids) &&
+                               incoming().memberUids.size() == existing().memberUids.size() + 1 &&
+                               isValidGuestId(incoming().memberUids[incoming().memberUids.size() - 1]) &&
+                               !(incoming().memberUids[incoming().memberUids.size() - 1] in existing().memberUids) &&
+                               incoming().diff(existing()).affectedKeys().hasOnly(['memberUids', 'updatedAt'])
+                             ) ||
+                             // Action 3g: Joined guest syncs playback position/pause state only (cannot replace mediaUrl or R2 fields)
+                             (
+                               isValidGuestId(incoming().lastSyncedByUid) &&
+                               incoming().lastSyncedByUid in existing().memberUids &&
+                               incoming().status == 'ACTIVE' &&
+                               incoming().diff(existing()).affectedKeys().hasOnly([
+                                 'playing', 'positionMs', 'playbackSpeed', 'lastSyncedByUid', 'updatedAt'
+                               ])
+                             )
+                           )
                          )
                        );
 
@@ -321,16 +380,22 @@ service cloud.firestore {
 
       // E2EE Chat Messages (Denormalized memberUids for O(1) list rules)
       match /messages/{messageId} {
-        allow get: if isSignedIn() && isValidId(roomId) && isValidId(messageId) &&
-                      request.auth.uid in existing().memberUids;
-        allow list: if isSignedIn() && request.auth.uid in resource.data.memberUids;
+        allow get: if isValidId(roomId) && isValidId(messageId) && (
+                     (isSignedIn() && request.auth.uid in existing().memberUids) ||
+                     (request.auth == null && exists(/databases/$(database)/documents/rooms/$(roomId)) &&
+                      get(/databases/$(database)/documents/rooms/$(roomId)).data.status == 'ACTIVE')
+                   );
+        allow list: if (isSignedIn() && request.auth.uid in resource.data.memberUids) ||
+                       (request.auth == null && resource.data.memberUids.size() >= 1 &&
+                        exists(/databases/$(database)/documents/rooms/$(roomId)) &&
+                        get(/databases/$(database)/documents/rooms/$(roomId)).data.status == 'ACTIVE');
 
-        allow create: if isSignedIn() &&
-                         isValidId(roomId) &&
+        allow create: if isValidId(roomId) &&
                          isValidId(messageId) &&
                          isValidEncryptedMessage(incoming()) &&
                          exists(/databases/$(database)/documents/rooms/$(roomId)) &&
-                         request.auth.uid in get(/databases/$(database)/documents/rooms/$(roomId)).data.memberUids;
+                         get(/databases/$(database)/documents/rooms/$(roomId)).data.status == 'ACTIVE' &&
+                         incoming().senderUid in get(/databases/$(database)/documents/rooms/$(roomId)).data.memberUids;
 
         allow update: if false;
         allow delete: if isSignedIn() && isValidId(roomId) && isValidId(messageId) &&
@@ -339,18 +404,25 @@ service cloud.firestore {
 
       // Voice Lounge Presence & WebRTC Signaling
       match /voiceParticipants/{participantUid} {
-        allow get: if isSignedIn() && isValidId(roomId) && isValidId(participantUid) &&
-                      request.auth.uid in existing().memberUids;
-        allow list: if isSignedIn() && request.auth.uid in resource.data.memberUids;
+        allow get: if isValidId(roomId) && isValidId(participantUid) && (
+                     (isSignedIn() && request.auth.uid in existing().memberUids) ||
+                     (request.auth == null && exists(/databases/$(database)/documents/rooms/$(roomId)) &&
+                      get(/databases/$(database)/documents/rooms/$(roomId)).data.status == 'ACTIVE')
+                   );
+        allow list: if (isSignedIn() && request.auth.uid in resource.data.memberUids) ||
+                       (request.auth == null && resource.data.memberUids.size() >= 1 &&
+                        exists(/databases/$(database)/documents/rooms/$(roomId)) &&
+                        get(/databases/$(database)/documents/rooms/$(roomId)).data.status == 'ACTIVE');
 
-        allow create: if isOwner(participantUid) &&
+        allow create: if (isOwner(participantUid) || (request.auth == null && isValidGuestId(participantUid))) &&
                          isValidId(roomId) &&
                          isValidId(participantUid) &&
                          isValidVoiceParticipant(incoming(), participantUid) &&
                          exists(/databases/$(database)/documents/rooms/$(roomId)) &&
-                         request.auth.uid in get(/databases/$(database)/documents/rooms/$(roomId)).data.memberUids;
+                         get(/databases/$(database)/documents/rooms/$(roomId)).data.status == 'ACTIVE' &&
+                         participantUid in get(/databases/$(database)/documents/rooms/$(roomId)).data.memberUids;
 
-        allow update: if isOwner(participantUid) &&
+        allow update: if (isOwner(participantUid) || (request.auth == null && isValidGuestId(participantUid))) &&
                          isValidId(roomId) &&
                          isValidId(participantUid) &&
                          isValidVoiceParticipant(incoming(), participantUid) &&
@@ -361,7 +433,8 @@ service cloud.firestore {
                            'sdpSignal', 'iceCandidate', 'memberUids', 'updatedAt'
                          ]);
 
-        allow delete: if isOwner(participantUid) && isValidId(roomId) && isValidId(participantUid);
+        allow delete: if (isOwner(participantUid) || (request.auth == null && isValidGuestId(participantUid))) &&
+                         isValidId(roomId) && isValidId(participantUid);
       }
     }
   }

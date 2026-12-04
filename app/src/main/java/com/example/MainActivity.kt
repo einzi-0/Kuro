@@ -83,6 +83,7 @@ import com.example.viewmodel.KuroViewModel
 import com.google.firebase.Firebase
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.auth
+import kotlinx.coroutines.launch
 
 private const val ROUTE_LIBRARY = "library"
 private const val ROUTE_PARTY = "party"
@@ -141,25 +142,59 @@ fun KuroRootApp(
     onPlayerVisibilityChanged: (Boolean) -> Unit,
     onRequestPip: () -> Unit
 ) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val preferences = remember(context) { com.example.data.local.KuroPreferences(context) }
+    val localPrefs by preferences.prefsFlow.collectAsStateWithLifecycle(
+        initialValue = com.example.data.local.KuroLocalPrefs()
+    )
+
     var currentUser by remember { mutableStateOf(Firebase.auth.currentUser) }
+    var guestSessionId by remember { mutableStateOf<String?>(null) }
+    var pendingGuestRoomCode by remember { mutableStateOf<String?>(null) }
 
     DisposableEffect(Unit) {
         val listener = FirebaseAuth.AuthStateListener { auth ->
             currentUser = auth.currentUser
+            if (auth.currentUser != null) {
+                guestSessionId = null
+            }
         }
         Firebase.auth.addAuthStateListener(listener)
         onDispose { Firebase.auth.removeAuthStateListener(listener) }
     }
 
-    if (currentUser == null) {
+    val activeSessionUid = currentUser?.uid ?: guestSessionId
+
+    if (activeSessionUid == null) {
         KuroTheme {
-            AuthScreen(onAuthSuccess = { currentUser = Firebase.auth.currentUser })
+            AuthScreen(
+                initialGuestName = localPrefs.displayName,
+                onAuthSuccess = { currentUser = Firebase.auth.currentUser },
+                onContinueAsGuest = { displayName, roomCode ->
+                    val existingGuestId = localPrefs.guestId.takeIf { it.startsWith("guest_") && it.length >= 12 }
+                    val resolvedGuestId = existingGuestId
+                        ?: "guest_${java.util.UUID.randomUUID().toString().replace("-", "").take(12)}"
+                    scope.launch {
+                        preferences.saveGuestSession(resolvedGuestId, displayName)
+                    }
+                    pendingGuestRoomCode = roomCode.trim().uppercase().takeIf { it.length >= 4 }
+                    guestSessionId = resolvedGuestId
+                }
+            )
         }
     } else {
-        val uid = currentUser!!.uid
-        key(uid) {
+        val isGuest = currentUser == null
+        key(activeSessionUid) {
             KuroAuthenticatedShell(
-                currentUserId = uid,
+                currentUserId = activeSessionUid,
+                initialTab = if (isGuest) ROUTE_PARTY else ROUTE_LIBRARY,
+                initialRoomCodeToJoin = pendingGuestRoomCode,
+                onConsumeInitialRoomCode = { pendingGuestRoomCode = null },
+                onExitGuestSession = {
+                    pendingGuestRoomCode = null
+                    guestSessionId = null
+                },
                 isInPipMode = isInPipMode,
                 onPlayerVisibilityChanged = onPlayerVisibilityChanged,
                 onRequestPip = onRequestPip
@@ -171,6 +206,10 @@ fun KuroRootApp(
 @Composable
 private fun KuroAuthenticatedShell(
     currentUserId: String,
+    initialTab: String = ROUTE_LIBRARY,
+    initialRoomCodeToJoin: String? = null,
+    onConsumeInitialRoomCode: () -> Unit = {},
+    onExitGuestSession: () -> Unit = {},
     isInPipMode: Boolean,
     onPlayerVisibilityChanged: (Boolean) -> Unit,
     onRequestPip: () -> Unit
@@ -188,11 +227,20 @@ private fun KuroAuthenticatedShell(
     val playerSnap by viewModel.playerState.collectAsStateWithLifecycle()
     val toastMessage by viewModel.toastMessage.collectAsStateWithLifecycle()
 
-    var selectedTab by remember { mutableStateOf(ROUTE_LIBRARY) }
+    var selectedTab by remember(initialTab) { mutableStateOf(initialTab) }
     var isPlayerFullscreen by remember { mutableStateOf(false) }
     var showCastSheet by remember { mutableStateOf(false) }
 
     val snackbarHostState = remember { SnackbarHostState() }
+
+    LaunchedEffect(initialRoomCodeToJoin) {
+        val code = initialRoomCodeToJoin?.trim()?.uppercase().orEmpty()
+        if (code.length >= 4) {
+            selectedTab = ROUTE_PARTY
+            viewModel.joinWatchRoom(code, "")
+            onConsumeInitialRoomCode()
+        }
+    }
 
     LaunchedEffect(toastMessage) {
         if (toastMessage != null) {
@@ -259,7 +307,11 @@ private fun KuroAuthenticatedShell(
                                 onSignOutClicked = {
                                     viewModel.leaveVoiceChannel()
                                     viewModel.playerController.setPlaying(false)
-                                    GoogleAuthManager.signOut(credentialManager, scope)
+                                    if (viewModel.isGuestSession) {
+                                        onExitGuestSession()
+                                    } else {
+                                        GoogleAuthManager.signOut(credentialManager, scope)
+                                    }
                                 }
                             )
                         }

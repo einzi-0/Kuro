@@ -1,3 +1,16 @@
 <resources>
     <string name="app_name">Kuro</string>
+    <string name="r2_shared_stream_title">Cloudflare R2 Shared Stream</string>
+    <string name="r2_shared_stream_subtitle">Upload a local video once to private R2 so every viewer streams directly</string>
+    <string name="r2_status_initializing">Preparing R2 multipart upload…</string>
+    <string name="r2_status_paused">Upload paused — checkpoint saved on device</string>
+    <string name="r2_status_completing">Finalizing R2 object &amp; syncing room…</string>
+    <string name="r2_status_failed">Upload interrupted — tap Resume to continue</string>
+    <string name="r2_worker_unconfigured_hint">Set your Cloudflare R2 Watch-Party Worker URL in Settings before uploading.</string>
+    <string name="r2_action_upload_local_video">Upload Local Video to R2</string>
+    <string name="r2_action_replace_video">Replace R2 Video</string>
+    <string name="r2_action_pause">Pause</string>
+    <string name="r2_action_resume">Resume</string>
+    <string name="r2_action_cancel">Cancel</string>
+    <string name="r2_action_delete_cd">Delete video from Cloudflare R2</string>
 </resources>

@@ -83,8 +83,66 @@ data class SubtitleStyleConfig(
     val syncOffsetMs: Long = 0L
 )
 
+enum class WatchRoomMediaSource {
+    DIRECT,
+    R2_SHARED;
+
+    companion object {
+        fun fromRaw(raw: String?): WatchRoomMediaSource =
+            entries.firstOrNull { it.name == raw } ?: DIRECT
+    }
+}
+
+enum class R2MediaStatus(val label: String) {
+    NONE("No R2 Media"),
+    UPLOADING("Uploading to R2"),
+    READY("Ready on R2"),
+    FAILED("Upload Failed"),
+    DELETED("Deleted");
+
+    companion object {
+        fun fromRaw(raw: String?): R2MediaStatus =
+            entries.firstOrNull { it.name == raw } ?: NONE
+    }
+}
+
+enum class R2UploadPhase {
+    IDLE,
+    INITIALIZING,
+    UPLOADING,
+    PAUSED,
+    COMPLETING,
+    COMPLETED,
+    CANCELLED,
+    FAILED
+}
+
+data class R2UploadUiState(
+    val phase: R2UploadPhase = R2UploadPhase.IDLE,
+    val roomCode: String = "",
+    val mediaId: String = "",
+    val contentUri: String = "",
+    val fileName: String = "",
+    val mimeType: String = "",
+    val totalBytes: Long = 0L,
+    val uploadedBytes: Long = 0L,
+    val completedParts: Int = 0,
+    val totalParts: Int = 0,
+    val bytesPerSecond: Long = 0L,
+    val expiresAtMs: Long = 0L,
+    val errorMessage: String? = null,
+    val resumable: Boolean = false
+) {
+    val progressFraction: Float
+        get() = if (totalBytes > 0L) (uploadedBytes.toFloat() / totalBytes.toFloat()).coerceIn(0f, 1f) else 0f
+
+    val isActive: Boolean
+        get() = phase == R2UploadPhase.INITIALIZING || phase == R2UploadPhase.UPLOADING || phase == R2UploadPhase.COMPLETING
+}
+
 data class ServerConfig(
     val r2BaseUrl: String = "",
+    val r2WorkerBaseUrl: String = "",
     val vpsBaseUrl: String = "",
     val p2pBridgeUrl: String = "",
     val jwtToken: String = ""
@@ -168,6 +226,13 @@ data class WatchRoom(
     val lastSyncedByUid: String = "",
     val e2eeSaltB64: String = "",
     val memberUids: List<String> = emptyList(),
+    val mediaSourceType: String = WatchRoomMediaSource.DIRECT.name,
+    val r2MediaId: String = "",
+    val r2Status: String = R2MediaStatus.NONE.name,
+    val r2FileName: String = "",
+    val r2MimeType: String = "",
+    val r2FileSizeBytes: Long = 0L,
+    val r2ExpiresAtMs: Long = 0L,
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null
 )

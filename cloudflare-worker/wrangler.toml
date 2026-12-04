@@ -1,0 +1,20 @@
+name = "kuro-r2-worker"
+main = "src/index.ts"
+compatibility_date = "2025-02-01"
+
+[[r2_buckets]]
+binding = "MEDIA_BUCKET"
+bucket_name = "kuro-watchparty-media"
+
+[vars]
+FIREBASE_PROJECT_ID = "gen-lang-client-0844384853"
+FIRESTORE_DATABASE_ID = "ai-studio-android-kuro-b3d8f526-ce27-4372-b970-8cce7704a75a"
+R2_BUCKET_NAME = "kuro-watchparty-media"
+MAX_UPLOAD_BYTES = "16106127360"
+DEFAULT_RETENTION_HOURS = "6"
+PART_URL_TTL_SECONDS = "900"
+PLAYBACK_URL_TTL_SECONDS = "1800"
+CAST_URL_TTL_SECONDS = "14400"
+
+[triggers]
+crons = ["0 * * * *"]

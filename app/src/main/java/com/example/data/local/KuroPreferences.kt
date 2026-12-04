@@ -18,6 +18,8 @@ import kotlinx.coroutines.flow.map
 private val Context.kuroDataStore by preferencesDataStore(name = "kuro_settings")
 
 data class KuroLocalPrefs(
+    val displayName: String = "",
+    val guestId: String = "",
     val themePreset: KuroThemePreset = KuroThemePreset.OBSIDIAN_VIOLET,
     val audioReactiveGlow: Boolean = true,
     val lowEndMode: Boolean = false,
@@ -30,6 +32,8 @@ data class KuroLocalPrefs(
 class KuroPreferences(private val context: Context) {
 
     private object Keys {
+        val DISPLAY_NAME = stringPreferencesKey("user_display_name")
+        val GUEST_ID = stringPreferencesKey("guest_session_id")
         val THEME_PRESET = stringPreferencesKey("theme_preset")
         val AUDIO_REACTIVE = booleanPreferencesKey("audio_reactive_glow")
         val LOW_END_MODE = booleanPreferencesKey("low_end_mode")
@@ -43,6 +47,7 @@ class KuroPreferences(private val context: Context) {
         val SUB_BOTTOM_PAD = floatPreferencesKey("sub_bottom_pad")
         val SUB_OFFSET_MS = longPreferencesKey("sub_offset_ms")
         val R2_BASE_URL = stringPreferencesKey("r2_base_url")
+        val R2_WORKER_BASE_URL = stringPreferencesKey("r2_worker_base_url")
         val VPS_BASE_URL = stringPreferencesKey("vps_base_url")
         val P2P_BRIDGE_URL = stringPreferencesKey("p2p_bridge_url")
         val ENCRYPTED_JWT = stringPreferencesKey("encrypted_jwt")
@@ -51,6 +56,8 @@ class KuroPreferences(private val context: Context) {
     val prefsFlow: Flow<KuroLocalPrefs> = context.kuroDataStore.data.map { p ->
         val decryptedJwt = p[Keys.ENCRYPTED_JWT]?.let { KuroCrypto.decryptSecretString(it) } ?: ""
         KuroLocalPrefs(
+            displayName = p[Keys.DISPLAY_NAME] ?: "",
+            guestId = p[Keys.GUEST_ID] ?: "",
             themePreset = KuroThemePreset.fromRaw(p[Keys.THEME_PRESET]),
             audioReactiveGlow = p[Keys.AUDIO_REACTIVE] ?: true,
             lowEndMode = p[Keys.LOW_END_MODE] ?: false,
@@ -69,11 +76,23 @@ class KuroPreferences(private val context: Context) {
             ),
             serverConfig = ServerConfig(
                 r2BaseUrl = p[Keys.R2_BASE_URL] ?: "",
+                r2WorkerBaseUrl = p[Keys.R2_WORKER_BASE_URL] ?: "",
                 vpsBaseUrl = p[Keys.VPS_BASE_URL] ?: "",
                 p2pBridgeUrl = p[Keys.P2P_BRIDGE_URL] ?: "",
                 jwtToken = decryptedJwt
             )
         )
+    }
+
+    suspend fun setDisplayName(name: String) {
+        context.kuroDataStore.edit { it[Keys.DISPLAY_NAME] = name.trim().take(80) }
+    }
+
+    suspend fun saveGuestSession(guestId: String, displayName: String) {
+        context.kuroDataStore.edit {
+            it[Keys.GUEST_ID] = guestId.trim()
+            it[Keys.DISPLAY_NAME] = displayName.trim().take(80)
+        }
     }
 
     suspend fun setThemePreset(preset: KuroThemePreset) {
@@ -114,6 +133,7 @@ class KuroPreferences(private val context: Context) {
         } else ""
         context.kuroDataStore.edit {
             it[Keys.R2_BASE_URL] = config.r2BaseUrl.trim()
+            it[Keys.R2_WORKER_BASE_URL] = config.r2WorkerBaseUrl.trim().trimEnd('/')
             it[Keys.VPS_BASE_URL] = config.vpsBaseUrl.trim()
             it[Keys.P2P_BRIDGE_URL] = config.p2pBridgeUrl.trim()
             it[Keys.ENCRYPTED_JWT] = encJwt

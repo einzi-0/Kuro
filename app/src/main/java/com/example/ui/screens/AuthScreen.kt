@@ -19,18 +19,25 @@ import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.GroupAdd
 import androidx.compose.material.icons.rounded.Lock
+import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Subtitles
 import androidx.compose.material.icons.rounded.Sync
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -61,7 +68,9 @@ import com.example.ui.theme.LocalLowEndMode
 
 @Composable
 fun AuthScreen(
-    onAuthSuccess: () -> Unit
+    initialGuestName: String = "",
+    onAuthSuccess: () -> Unit,
+    onContinueAsGuest: (displayName: String, roomCode: String) -> Unit = { _, _ -> }
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -71,6 +80,8 @@ fun AuthScreen(
     var isLoading by remember { mutableStateOf(false) }
     var errorMessage by remember { mutableStateOf<String?>(null) }
     var visible by remember { mutableStateOf(false) }
+    var guestNameInput by remember(initialGuestName) { mutableStateOf(initialGuestName) }
+    var guestRoomCodeInput by remember { mutableStateOf("") }
 
     LaunchedEffect(Unit) {
         visible = true
@@ -79,7 +90,7 @@ fun AuthScreen(
             credentialManager = credentialManager,
             scope = scope,
             onAuthSuccess = onAuthSuccess,
-            onUnauthenticated = { /* Wait for interactive Google Sign-In button */ }
+            onUnauthenticated = { /* Wait for interactive Google Sign-In or Guest Join */ }
         )
     }
 
@@ -111,7 +122,7 @@ fun AuthScreen(
             modifier = Modifier
                 .fillMaxSize()
                 .safeDrawingPadding()
-                .padding(24.dp),
+                .padding(horizontal = 24.dp, vertical = 16.dp),
             contentAlignment = Alignment.Center
         ) {
             AnimatedVisibility(
@@ -119,38 +130,40 @@ fun AuthScreen(
                 enter = fadeIn() + slideInVertically { it / 6 }
             ) {
                 Column(
-                    modifier = Modifier.widthIn(max = 460.dp),
+                    modifier = Modifier
+                        .widthIn(max = 460.dp)
+                        .verticalScroll(rememberScrollState()),
                     horizontalAlignment = Alignment.CenterHorizontally
                 ) {
                     Image(
                         painter = painterResource(id = R.drawable.kuro_app_icon_1796359465822),
                         contentDescription = "Kuro emblem",
                         modifier = Modifier
-                            .size(88.dp)
-                            .clip(RoundedCornerShape(28.dp))
+                            .size(80.dp)
+                            .clip(RoundedCornerShape(26.dp))
                     )
-                    Spacer(Modifier.height(20.dp))
+                    Spacer(Modifier.height(14.dp))
                     Text(
                         text = "Kuro",
                         style = MaterialTheme.typography.displayLarge,
                         color = MaterialTheme.colorScheme.onBackground
                     )
-                    Spacer(Modifier.height(6.dp))
+                    Spacer(Modifier.height(4.dp))
                     Text(
                         text = "Obsidian Cinema • R2 & VPS MKV Streaming • Synced Watch Parties",
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         textAlign = TextAlign.Center
                     )
-                    Spacer(Modifier.height(28.dp))
+                    Spacer(Modifier.height(20.dp))
 
                     GlassCard(
                         modifier = Modifier.fillMaxWidth(),
-                        contentPadding = PaddingValues(22.dp)
+                        contentPadding = PaddingValues(20.dp)
                     ) {
                         Column(
                             modifier = Modifier.fillMaxWidth(),
-                            verticalArrangement = Arrangement.spacedBy(14.dp)
+                            verticalArrangement = Arrangement.spacedBy(12.dp)
                         ) {
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
@@ -162,7 +175,7 @@ fun AuthScreen(
                             FeatureRow(Icons.Rounded.PlayArrow, "Hardware Media3 playback with Cloudflare R2, VPS JWT & P2P")
                             FeatureRow(Icons.Rounded.Subtitles, "Auto-fetched AniList cover art & custom subtitle styling")
                             FeatureRow(Icons.Rounded.Sync, "Cloud playlists, Watch Parties, Voice rooms & AES-256 Vault")
-                            FeatureRow(Icons.Rounded.Lock, "Google Sign-In secures your private cloud library & rooms")
+                            FeatureRow(Icons.Rounded.Lock, "Google Sign-In secures your private cloud library & hosted rooms")
 
                             if (errorMessage != null) {
                                 Text(
@@ -171,8 +184,6 @@ fun AuthScreen(
                                     color = MaterialTheme.colorScheme.error
                                 )
                             }
-
-                            Spacer(Modifier.height(6.dp))
 
                             Button(
                                 onClick = {
@@ -203,7 +214,7 @@ fun AuthScreen(
                                 ),
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .height(54.dp)
+                                    .height(52.dp)
                                     .testTag("google_sign_in_button")
                             ) {
                                 if (isLoading) {
@@ -217,6 +228,77 @@ fun AuthScreen(
                                 } else {
                                     Text("Sign in with Google", style = MaterialTheme.typography.labelLarge)
                                 }
+                            }
+
+                            HorizontalDivider(
+                                modifier = Modifier.padding(vertical = 4.dp),
+                                color = MaterialTheme.colorScheme.outline.copy(alpha = 0.35f)
+                            )
+
+                            Text(
+                                text = "Quick Join Room without Sign-In",
+                                style = MaterialTheme.typography.titleMedium,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                            Text(
+                                text = "Pick a display name to join an active Watch Party or Listening Room right away.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+
+                            OutlinedTextField(
+                                value = guestNameInput,
+                                onValueChange = { guestNameInput = it.take(36) },
+                                label = { Text("Your Display Name") },
+                                placeholder = { Text("e.g. Akira") },
+                                leadingIcon = { Icon(Icons.Rounded.Person, contentDescription = null) },
+                                singleLine = true,
+                                shape = RoundedCornerShape(18.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("guest_name_input")
+                            )
+
+                            OutlinedTextField(
+                                value = guestRoomCodeInput,
+                                onValueChange = { guestRoomCodeInput = it.uppercase().take(12) },
+                                label = { Text("Room Invite Code (optional)") },
+                                placeholder = { Text("KURO99") },
+                                leadingIcon = { Icon(Icons.Rounded.GroupAdd, contentDescription = null) },
+                                singleLine = true,
+                                shape = RoundedCornerShape(18.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("guest_room_code_input")
+                            )
+
+                            OutlinedButton(
+                                onClick = {
+                                    val chosenName = guestNameInput.trim()
+                                    if (chosenName.isEmpty()) {
+                                        errorMessage = "Please enter a display name to join as a guest."
+                                    } else {
+                                        errorMessage = null
+                                        onContinueAsGuest(chosenName, guestRoomCodeInput.trim().uppercase())
+                                    }
+                                },
+                                enabled = !isLoading,
+                                shape = RoundedCornerShape(22.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(50.dp)
+                                    .testTag("guest_join_button")
+                            ) {
+                                Icon(Icons.Rounded.GroupAdd, contentDescription = null)
+                                Spacer(Modifier.width(8.dp))
+                                Text(
+                                    text = if (guestRoomCodeInput.trim().length >= 4) {
+                                        "Join Room ${guestRoomCodeInput.trim().uppercase()} as Guest"
+                                    } else {
+                                        "Enter Watch Party with Name"
+                                    },
+                                    style = MaterialTheme.typography.labelLarge
+                                )
                             }
                         }
                     }

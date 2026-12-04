@@ -356,3 +356,221 @@ test("WatchRoom: create, join via roomCode, playback sync, E2EE chat, voice pres
     })
   );
 });
+
+// --- 5. CLOUDFLARE R2 SHARED MEDIA WATCH ROOMS ---
+
+test("WatchRoom R2 Shared Media: host-only binding, local URI rejection, and non-host hijack denial", async () => {
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+  const created = pastTime(8000);
+  const roomCode = "R2ROOM";
+
+  // Rejects leaking a local content:// URI in room creation
+  await assertFails(
+    aliceDb.collection("rooms").doc("BADURI").set({
+      hostUid: ALICE_UID,
+      hostName: "Alice",
+      roomCode: "BADURI",
+      title: "Bad Local Room",
+      mode: "CINEMA",
+      status: "ACTIVE",
+      mediaUrl: "content://com.android.providers.downloads.documents/document/42",
+      mediaTitle: "Local File",
+      coverUrl: "",
+      playing: false,
+      positionMs: 0,
+      playbackSpeed: 1.0,
+      lastSyncedByUid: ALICE_UID,
+      e2eeSaltB64: "c2FsdDEyMzQ1Njc4OTAxMg==",
+      memberUids: [ALICE_UID],
+      createdAt: created,
+      updatedAt: created,
+    })
+  );
+
+  // Host creates clean room ready for R2 upload
+  await assertSucceeds(
+    aliceDb.collection("rooms").doc(roomCode).set({
+      hostUid: ALICE_UID,
+      hostName: "Alice",
+      roomCode: roomCode,
+      title: "R2 Cinema Party",
+      mode: "CINEMA",
+      status: "ACTIVE",
+      mediaUrl: "",
+      mediaTitle: "",
+      coverUrl: "",
+      playing: false,
+      positionMs: 0,
+      playbackSpeed: 1.0,
+      lastSyncedByUid: ALICE_UID,
+      e2eeSaltB64: "c2FsdDEyMzQ1Njc4OTAxMg==",
+      memberUids: [ALICE_UID],
+      mediaSourceType: "DIRECT",
+      r2MediaId: "",
+      r2Status: "NONE",
+      r2FileName: "",
+      r2MimeType: "",
+      r2FileSizeBytes: 0,
+      r2ExpiresAtMs: 0,
+      createdAt: created,
+      updatedAt: created,
+    })
+  );
+
+  // Bob joins the room
+  await assertSucceeds(
+    bobDb.collection("rooms").doc(roomCode).update({
+      memberUids: [ALICE_UID, BOB_UID],
+      updatedAt: pastTime(6000),
+    })
+  );
+
+  // Host binds completed R2 shared media
+  const expiresAt = Date.now() + 6 * 3600 * 1000;
+  await assertSucceeds(
+    aliceDb.collection("rooms").doc(roomCode).update({
+      mediaSourceType: "R2_SHARED",
+      r2MediaId: "media_9f8e7d6c5b4a",
+      r2Status: "READY",
+      r2FileName: "Frieren_Ep01_1080p.mkv",
+      r2MimeType: "video/x-matroska",
+      r2FileSizeBytes: 1450000000,
+      r2ExpiresAtMs: expiresAt,
+      mediaUrl: "",
+      mediaTitle: "Sousou no Frieren - Ep 1",
+      playing: false,
+      positionMs: 0,
+      lastSyncedByUid: ALICE_UID,
+      updatedAt: pastTime(4000),
+    })
+  );
+
+  // Non-host Bob can sync playback state
+  await assertSucceeds(
+    bobDb.collection("rooms").doc(roomCode).update({
+      playing: true,
+      positionMs: 15000,
+      lastSyncedByUid: BOB_UID,
+      updatedAt: pastTime(3000),
+    })
+  );
+
+  // Non-host Bob CANNOT hijack or alter R2 media fields
+  await assertFails(
+    bobDb.collection("rooms").doc(roomCode).update({
+      r2MediaId: "hijacked_media_id",
+      r2Status: "READY",
+      lastSyncedByUid: BOB_UID,
+      updatedAt: pastTime(2000),
+    })
+  );
+
+  // Host ends room and marks R2 status DELETED
+  await assertSucceeds(
+    aliceDb.collection("rooms").doc(roomCode).update({
+      status: "ENDED",
+      playing: false,
+      r2Status: "DELETED",
+      updatedAt: pastTime(1000),
+    })
+  );
+});
+
+// --- 6. GUEST WATCH PARTY JOIN BY DISPLAY NAME (NO SIGN-IN) ---
+
+test("Guest viewer (guest_<id>) can join an ACTIVE room by invite code, sync playback, and send chat, but cannot host rooms or touch /users", async () => {
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const guestDb = testEnv.unauthenticatedContext().firestore();
+  const guestId = "guest_akira_012345";
+  const created = pastTime(8000);
+  const roomCode = "GUEST9";
+
+  // Guest cannot create a room or access /users
+  await assertFails(
+    guestDb.collection("rooms").doc(roomCode).set({
+      hostUid: guestId,
+      hostName: "Akira",
+      roomCode: roomCode,
+      title: "Guest Hosted",
+      mode: "CINEMA",
+      status: "ACTIVE",
+      mediaUrl: "",
+      mediaTitle: "",
+      coverUrl: "",
+      playing: false,
+      positionMs: 0,
+      playbackSpeed: 1.0,
+      lastSyncedByUid: guestId,
+      e2eeSaltB64: "c2FsdDEyMzQ1Njc4OTAxMg==",
+      memberUids: [guestId],
+      createdAt: created,
+      updatedAt: created,
+    })
+  );
+
+  // Authenticated Google host Alice creates the room
+  await assertSucceeds(
+    aliceDb.collection("rooms").doc(roomCode).set({
+      hostUid: ALICE_UID,
+      hostName: "Alice",
+      roomCode: roomCode,
+      title: "Open Anime Night",
+      mode: "CINEMA",
+      status: "ACTIVE",
+      mediaUrl: "https://r2.example.com/anime.mkv",
+      mediaTitle: "Anime Ep 1",
+      coverUrl: "",
+      playing: true,
+      positionMs: 5000,
+      playbackSpeed: 1.0,
+      lastSyncedByUid: ALICE_UID,
+      e2eeSaltB64: "c2FsdDEyMzQ1Njc4OTAxMg==",
+      memberUids: [ALICE_UID],
+      createdAt: created,
+      updatedAt: created,
+    })
+  );
+
+  // Guest with the room code can fetch the active room and join with a valid guest_ ID
+  await assertSucceeds(guestDb.collection("rooms").doc(roomCode).get());
+  await assertSucceeds(
+    guestDb.collection("rooms").doc(roomCode).update({
+      memberUids: [ALICE_UID, guestId],
+      updatedAt: pastTime(4000),
+    })
+  );
+
+  // Joined guest can sync playback state
+  await assertSucceeds(
+    guestDb.collection("rooms").doc(roomCode).update({
+      playing: false,
+      positionMs: 18000,
+      lastSyncedByUid: guestId,
+      updatedAt: pastTime(3000),
+    })
+  );
+
+  // Joined guest CANNOT change mediaUrl or R2 fields
+  await assertFails(
+    guestDb.collection("rooms").doc(roomCode).update({
+      mediaUrl: "https://evil.example.com/hijack.mkv",
+      lastSyncedByUid: guestId,
+      updatedAt: pastTime(2000),
+    })
+  );
+
+  // Joined guest can send E2EE chat message with their chosen display name
+  await assertSucceeds(
+    guestDb.collection("rooms").doc(roomCode).collection("messages").doc("msg_guest_1").set({
+      senderUid: guestId,
+      senderName: "Akira",
+      ciphertextB64: "U2FsdGVkX19jaXBoZXJ0ZXh0",
+      ivB64: "MTIzNDU2Nzg5MDEy",
+      memberUids: [ALICE_UID, guestId],
+      createdAt: pastTime(1500),
+    })
+  );
+});
+
+

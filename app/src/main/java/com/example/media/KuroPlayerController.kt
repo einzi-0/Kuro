@@ -14,13 +14,18 @@ import androidx.media3.common.Tracks
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DataSource
 import androidx.media3.datasource.DefaultDataSource
+import androidx.media3.datasource.HttpDataSource
+import androidx.media3.datasource.ResolvingDataSource
 import androidx.media3.datasource.okhttp.OkHttpDataSource
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import androidx.media3.exoplayer.upstream.DefaultLoadErrorHandlingPolicy
+import androidx.media3.exoplayer.upstream.LoadErrorHandlingPolicy
 import com.example.data.model.ServerConfig
 import com.example.data.model.TranscodeProfile
+import com.example.data.r2.R2PlaybackUrlResolver
 import com.example.data.repository.VaultRepository
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -61,12 +66,14 @@ data class PlayerUiSnapshot(
     val embeddedSubtitleText: String = "",
     val errorMessage: String? = null,
     val audioEnergy: Float = 0.25f,
-    val isOfflineVault: Boolean = false
+    val isOfflineVault: Boolean = false,
+    val isR2SharedStream: Boolean = false
 )
 
 /**
  * Manages Jetpack Media3 ExoPlayer with:
- * - Cloudflare R2 & VPS JWT Bearer authentication headers
+ * - Direct Cloudflare R2 presigned watch-party streaming (`kuror2://`) with seamless URL renewal
+ * - Cloudflare R2 static & VPS JWT Bearer authentication headers (auto-skipped on S3 SigV4 URLs)
  * - AES-256-GCM Encrypted Offline Vault playback (`kurovault://`)
  * - Hardware acceleration & Low-End Device buffer optimization
  * - VPS high-resolution audio transcode & P2P magnet relay URL routing
@@ -76,7 +83,8 @@ data class PlayerUiSnapshot(
 class KuroPlayerController(
     private val context: Context,
     private val vaultRepository: VaultRepository,
-    private val scope: CoroutineScope
+    private val scope: CoroutineScope,
+    private val r2PlaybackUrlResolver: R2PlaybackUrlResolver? = null
 ) {
     private val _state = MutableStateFlow(PlayerUiSnapshot())
     val state: StateFlow<PlayerUiSnapshot> = _state.asStateFlow()
@@ -84,6 +92,7 @@ class KuroPlayerController(
     private var player: ExoPlayer? = null
     private var visualizer: Visualizer? = null
     private var tickerJob: Job? = null
+    private var r2RefreshJob: Job? = null
     private var currentJwt: String = ""
     private var currentServerConfig: ServerConfig = ServerConfig()
     private var lowEndMode: Boolean = false
@@ -139,8 +148,13 @@ class KuroPlayerController(
             .connectTimeout(15, TimeUnit.SECONDS)
             .readTimeout(30, TimeUnit.SECONDS)
             .addInterceptor { chain ->
-                val reqBuilder = chain.request().newBuilder()
-                if (currentJwt.isNotBlank()) {
+                val req = chain.request()
+                val reqBuilder = req.newBuilder()
+                val skipBearer = R2PlaybackUrlResolver.shouldSkipBearerAuthHeader(
+                    host = req.url.host,
+                    encodedQuery = req.url.encodedQuery
+                )
+                if (currentJwt.isNotBlank() && !skipBearer) {
                     reqBuilder.header("Authorization", "Bearer $currentJwt")
                 }
                 chain.proceed(reqBuilder.build())
@@ -151,9 +165,32 @@ class KuroPlayerController(
             .setUserAgent("KuroPlayer/1.0 (Android; Media3)")
         val defaultFactory = DefaultDataSource.Factory(context, httpFactory)
         val vaultFactory = vaultRepository.createDataSourceFactory()
+        val r2ResolvingFactory = r2PlaybackUrlResolver?.let { resolver ->
+            ResolvingDataSource.Factory(httpFactory, resolver.createMedia3Resolver())
+        }
 
         val compositeFactory = DataSource.Factory {
-            RoutingDataSource(vaultFactory.createDataSource(), defaultFactory.createDataSource())
+            RoutingDataSource(
+                vaultSource = vaultFactory.createDataSource(),
+                r2SharedSource = r2ResolvingFactory?.createDataSource(),
+                defaultSource = defaultFactory.createDataSource()
+            )
+        }
+
+        val r2LoadErrorPolicy = object : DefaultLoadErrorHandlingPolicy() {
+            override fun getRetryDelayMsFor(loadErrorInfo: LoadErrorHandlingPolicy.LoadErrorInfo): Long {
+                val httpErr = loadErrorInfo.exception as? HttpDataSource.InvalidResponseCodeException
+                val activeRef = R2PlaybackUrlResolver.parseKuroR2Uri(_state.value.sourceUrl)
+                if (activeRef != null && httpErr != null && (httpErr.responseCode == 403 || httpErr.responseCode == 401)) {
+                    // Presigned R2 GET URL expired mid-session: evict cached URL and retry at same byte offset
+                    if (loadErrorInfo.errorCount <= 2) {
+                        r2PlaybackUrlResolver?.invalidate(activeRef.roomCode, activeRef.mediaId)
+                        return 300L
+                    }
+                    return C.TIME_UNSET
+                }
+                return super.getRetryDelayMsFor(loadErrorInfo)
+            }
         }
 
         val loadControl = if (lowEndMode) {
@@ -183,8 +220,11 @@ class KuroPlayerController(
             .setContentType(C.AUDIO_CONTENT_TYPE_MOVIE)
             .build()
 
+        val mediaSourceFactory = DefaultMediaSourceFactory(compositeFactory)
+            .setLoadErrorHandlingPolicy(r2LoadErrorPolicy)
+
         val exo = ExoPlayer.Builder(context, renderersFactory)
-            .setMediaSourceFactory(DefaultMediaSourceFactory(compositeFactory))
+            .setMediaSourceFactory(mediaSourceFactory)
             .setLoadControl(loadControl)
             .setAudioAttributes(audioAttributes, true)
             .setHandleAudioBecomingNoisy(true)
@@ -256,7 +296,11 @@ class KuroPlayerController(
      */
     fun resolveStreamUrl(rawUrl: String, profile: TranscodeProfile = _state.value.transcodeProfile): String {
         val trimmed = rawUrl.trim()
-        if (trimmed.startsWith("kurovault://") || trimmed.startsWith("content://") || trimmed.startsWith("file://")) {
+        if (trimmed.startsWith("kurovault://") ||
+            trimmed.startsWith("${R2PlaybackUrlResolver.SCHEME}://") ||
+            trimmed.startsWith("content://") ||
+            trimmed.startsWith("file://")
+        ) {
             return trimmed
         }
         if (trimmed.startsWith("magnet:", ignoreCase = true)) {
@@ -290,6 +334,7 @@ class KuroPlayerController(
     ) {
         val resolvedUrl = resolveStreamUrl(rawSourceUrl)
         val isVault = resolvedUrl.startsWith("kurovault://")
+        val r2Ref = R2PlaybackUrlResolver.parseKuroR2Uri(resolvedUrl)
 
         _state.value = _state.value.copy(
             mediaId = mediaId,
@@ -297,7 +342,8 @@ class KuroPlayerController(
             sourceUrl = rawSourceUrl,
             coverUrl = coverUrl,
             errorMessage = null,
-            isOfflineVault = isVault
+            isOfflineVault = isVault,
+            isR2SharedStream = r2Ref != null
         )
 
         if (resolvedUrl.startsWith("magnet:", ignoreCase = true)) {
@@ -307,6 +353,8 @@ class KuroPlayerController(
             return
         }
 
+        scheduleProactiveR2Refresh(r2Ref)
+
         val exo = getOrCreatePlayer()
         val mediaItem = MediaItem.fromUri(Uri.parse(resolvedUrl))
         exo.setMediaItem(mediaItem)
@@ -315,6 +363,27 @@ class KuroPlayerController(
             exo.seekTo(startPositionMs)
         }
         exo.playWhenReady = autoPlay
+    }
+
+    private fun scheduleProactiveR2Refresh(ref: com.example.data.r2.KuroR2MediaRef?) {
+        r2RefreshJob?.cancel()
+        val resolver = r2PlaybackUrlResolver ?: return
+        if (ref == null) return
+        r2RefreshJob = scope.launch(Dispatchers.IO) {
+            while (isActive) {
+                val cached = resolver.getCachedEntry(ref.roomCode, ref.mediaId)
+                val now = System.currentTimeMillis()
+                val sleepMs = if (cached != null) {
+                    (cached.renewAfterMs - now).coerceIn(15_000L, 25 * 60 * 1000L)
+                } else {
+                    60_000L
+                }
+                delay(sleepMs)
+                runCatching {
+                    resolver.resolveForStreaming(ref.roomCode, ref.mediaId, forceRefresh = true)
+                }
+            }
+        }
     }
 
     fun togglePlayPause() {
@@ -434,6 +503,7 @@ class KuroPlayerController(
     }
 
     fun release() {
+        r2RefreshJob?.cancel()
         tickerJob?.cancel()
         releaseVisualizer()
         player?.release()
@@ -442,17 +512,23 @@ class KuroPlayerController(
 
     private class RoutingDataSource(
         private val vaultSource: DataSource,
+        private val r2SharedSource: DataSource?,
         private val defaultSource: DataSource
     ) : DataSource {
         private var active: DataSource? = null
 
         override fun addTransferListener(transferListener: androidx.media3.datasource.TransferListener) {
             vaultSource.addTransferListener(transferListener)
+            r2SharedSource?.addTransferListener(transferListener)
             defaultSource.addTransferListener(transferListener)
         }
 
         override fun open(dataSpec: androidx.media3.datasource.DataSpec): Long {
-            active = if (dataSpec.uri.scheme == "kurovault") vaultSource else defaultSource
+            active = when (dataSpec.uri.scheme) {
+                "kurovault" -> vaultSource
+                R2PlaybackUrlResolver.SCHEME -> r2SharedSource ?: defaultSource
+                else -> defaultSource
+            }
             return active!!.open(dataSpec)
         }
 
