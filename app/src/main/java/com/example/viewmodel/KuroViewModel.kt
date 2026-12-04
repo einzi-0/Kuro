@@ -22,10 +22,13 @@ import com.example.data.model.KuroThemePreset
 import com.example.data.model.LibraryItem
 import com.example.data.model.MediaKind
 import com.example.data.model.MediaSourceType
+import com.example.data.model.ParticipantMatchStatus
 import com.example.data.model.R2MediaStatus
 import com.example.data.model.R2UploadUiState
+import com.example.data.model.RoomParticipant
 import com.example.data.model.ServerConfig
 import com.example.data.model.SubtitleStyleConfig
+import com.example.data.model.SyncHealthStatus
 import com.example.data.model.TranscodeProfile
 import com.example.data.model.UiState
 import com.example.data.model.VoiceParticipant
@@ -39,18 +42,25 @@ import com.example.data.r2.R2MultipartUploadManager
 import com.example.data.r2.R2PlaybackUrlResolver
 import com.example.data.repository.KuroFirestoreRepository
 import com.example.data.repository.VaultRepository
+import com.example.media.AuthoritativePlaybackState
 import com.example.media.CastDiscoveryManager
 import com.example.media.KuroPlayerController
 import com.example.media.LoadedSubtitleTrack
+import com.example.media.LocalMediaFingerprint
+import com.example.media.LocalMediaFingerprinter
+import com.example.media.MediaFingerprintMatcher
+import com.example.media.MediaMatchEvaluation
 import com.example.media.PlayerUiSnapshot
 import com.example.media.SubtitleEngine
 import com.example.media.VoiceAudioController
+import com.example.media.WatchPartySyncEngine
 import com.google.firebase.Firebase
 import com.google.firebase.auth.auth
 import com.google.firebase.firestore.FirebaseFirestoreException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -60,6 +70,7 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.util.UUID
@@ -234,9 +245,37 @@ class KuroViewModel(
     private val _voiceParticipants = MutableStateFlow<List<VoiceParticipant>>(emptyList())
     val voiceParticipants: StateFlow<List<VoiceParticipant>> = _voiceParticipants.asStateFlow()
 
+    private val _roomParticipants = MutableStateFlow<List<RoomParticipant>>(emptyList())
+    val roomParticipants: StateFlow<List<RoomParticipant>> = _roomParticipants.asStateFlow()
+
+    private val _localDirectFingerprint = MutableStateFlow<LocalMediaFingerprint?>(null)
+    val localDirectFingerprint: StateFlow<LocalMediaFingerprint?> = _localDirectFingerprint.asStateFlow()
+
+    private val _localMatchEvaluation = MutableStateFlow<MediaMatchEvaluation?>(null)
+    val localMatchEvaluation: StateFlow<MediaMatchEvaluation?> = _localMatchEvaluation.asStateFlow()
+
+    private val _isFingerprintingLocalFile = MutableStateFlow(false)
+    val isFingerprintingLocalFile: StateFlow<Boolean> = _isFingerprintingLocalFile.asStateFlow()
+
+    private val _syncHealthStatus = MutableStateFlow(SyncHealthStatus.IDLE)
+    val syncHealthStatus: StateFlow<SyncHealthStatus> = _syncHealthStatus.asStateFlow()
+
+    private val _syncDriftMs = MutableStateFlow(0L)
+    val syncDriftMs: StateFlow<Long> = _syncDriftMs.asStateFlow()
+
     private var roomObserverJob: Job? = null
     private var chatObserverJob: Job? = null
     private var voiceObserverJob: Job? = null
+    private var participantsObserverJob: Job? = null
+    private var syncDriftMonitorJob: Job? = null
+
+    private var lastLocalSyncPublishMs: Long = 0L
+    private var lastPublishedPositionMs: Long = 0L
+    private var lastPublishedPlaying: Boolean? = null
+    private var lastPublishedSpeed: Float? = null
+    private var hasAppliedInitialRoomSync: Boolean = false
+    private var lastPublishedDirectTargetHash: String? = null
+    private var isApplyingRemoteSync: Boolean = false
 
     val isLowRamDevice: Boolean by lazy {
         val am = appContext.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
@@ -664,6 +703,10 @@ class KuroViewModel(
     private fun attachToRoom(roomCode: String) {
         detachRoomListeners()
         _activeRoomCode.value = roomCode
+        hasAppliedInitialRoomSync = false
+        lastPublishedDirectTargetHash = null
+        _syncHealthStatus.value = SyncHealthStatus.IDLE
+        _syncDriftMs.value = 0L
 
         viewModelScope.launch {
             r2UploadManager.inspectCheckpointForRoom(roomCode)
@@ -675,14 +718,103 @@ class KuroViewModel(
                     val fsErr = generateSequence(error) { it.cause }
                         .filterIsInstance<FirebaseFirestoreException>().firstOrNull()
                     if (fsErr == null && error is CancellationException) throw error
-                    showToast("Room sync error: ${(fsErr ?: error).message}")
+                    _syncHealthStatus.value = SyncHealthStatus.RECONNECTING
+                    hasAppliedInitialRoomSync = false
+                    showToast("Room sync reconnecting: ${(fsErr ?: error).message}")
                 }
                 .collect { room ->
                     _activeRoom.value = room
-                    if (room != null && room.lastSyncedByUid != currentUserId) {
-                        applyRemoteRoomSync(room)
+                    if (room == null) return@collect
+
+                    if (room.status == "ENDED") {
+                        _syncHealthStatus.value = SyncHealthStatus.IDLE
+                        playerController.setPlaying(false)
+                        showToast("Watch Room ${room.roomCode} ended")
+                        return@collect
                     }
+
+                    val sourceMode = WatchRoomMediaSource.fromRaw(room.mediaSourceType)
+                    if (sourceMode == WatchRoomMediaSource.LOCAL_DIRECT_SYNC) {
+                        val fp = _localDirectFingerprint.value
+                        val eval = MediaFingerprintMatcher.evaluate(
+                            targetFingerprint = room.directMediaFingerprint,
+                            targetSizeBytes = room.directMediaSizeBytes,
+                            targetDurationMs = room.directMediaDurationMs,
+                            localFingerprint = fp?.fingerprintHash.orEmpty(),
+                            localSizeBytes = fp?.fileSizeBytes ?: 0L,
+                            localDurationMs = fp?.durationMs ?: 0L
+                        )
+                        _localMatchEvaluation.value = eval
+                        if (lastPublishedDirectTargetHash != room.directMediaFingerprint) {
+                            lastPublishedDirectTargetHash = room.directMediaFingerprint
+                            publishMyParticipantPresence(room, fp, eval.status)
+                        }
+                        if (eval.status != ParticipantMatchStatus.READY) {
+                            _syncHealthStatus.value = SyncHealthStatus.WAITING_FOR_MEDIA
+                        }
+                    } else if (lastPublishedDirectTargetHash == null) {
+                        lastPublishedDirectTargetHash = ""
+                        publishMyParticipantPresence(room, null, ParticipantMatchStatus.READY)
+                    }
+
+                    if (room.lastSyncedByUid != currentUserId || !hasAppliedInitialRoomSync) {
+                        applyRemoteRoomSync(room, forceHardSync = !hasAppliedInitialRoomSync)
+                    }
+                    hasAppliedInitialRoomSync = true
                 }
+        }
+
+        participantsObserverJob = viewModelScope.launch {
+            firestoreRepo.observeRoomParticipants(roomCode)
+                .catch { error ->
+                    val fsErr = generateSequence(error) { it.cause }
+                        .filterIsInstance<FirebaseFirestoreException>().firstOrNull()
+                    if (fsErr == null && error is CancellationException) throw error
+                }
+                .collect { participants ->
+                    _roomParticipants.value = participants
+                }
+        }
+
+        syncDriftMonitorJob = viewModelScope.launch {
+            while (isActive) {
+                delay(1_500L)
+                val room = _activeRoom.value ?: continue
+                if (room.status == "ENDED") continue
+                val sourceMode = WatchRoomMediaSource.fromRaw(room.mediaSourceType)
+                if (sourceMode == WatchRoomMediaSource.LOCAL_DIRECT_SYNC &&
+                    _localMatchEvaluation.value?.status != ParticipantMatchStatus.READY
+                ) {
+                    _syncHealthStatus.value = SyncHealthStatus.WAITING_FOR_MEDIA
+                    continue
+                }
+                if (!room.playing) {
+                    _syncHealthStatus.value = SyncHealthStatus.PAUSED
+                    _syncDriftMs.value = 0L
+                    continue
+                }
+                val snap = playerState.value
+                if (snap.sourceUrl.isBlank()) continue
+                val plan = WatchPartySyncEngine.evaluate(
+                    authoritative = room.toAuthoritativeState(),
+                    localPositionMs = snap.positionMs,
+                    localIsPlaying = snap.isPlaying,
+                    localDurationMs = snap.durationMs,
+                    nowMs = System.currentTimeMillis(),
+                    forceHardSync = false
+                )
+                _syncHealthStatus.value = plan.status
+                _syncDriftMs.value = plan.driftMs
+                if (plan.seekToMs != null) {
+                    playerController.seekTo(plan.seekToMs)
+                }
+                if (abs(snap.playbackSpeed - plan.targetSpeed) >= 0.015f) {
+                    playerController.setPlaybackSpeed(plan.targetSpeed)
+                }
+                if (plan.shouldPlay != snap.isPlaying) {
+                    playerController.setPlaying(plan.shouldPlay)
+                }
+            }
         }
 
         chatObserverJob = viewModelScope.launch {
@@ -726,8 +858,217 @@ class KuroViewModel(
         }
     }
 
+    private fun WatchRoom.toAuthoritativeState(): AuthoritativePlaybackState = AuthoritativePlaybackState(
+        playing = playing,
+        positionMs = positionMs,
+        playbackSpeed = playbackSpeed,
+        syncVersion = syncVersion,
+        serverUpdatedAtMs = updatedAt?.toDate()?.time ?: 0L,
+        lastSyncedByUid = lastSyncedByUid
+    )
+
+    private fun publishMyParticipantPresence(
+        room: WatchRoom,
+        fingerprint: LocalMediaFingerprint?,
+        matchStatus: ParticipantMatchStatus
+    ) {
+        viewModelScope.launch {
+            firestoreRepo.upsertRoomParticipant(
+                roomCode = room.roomCode,
+                displayName = currentDisplayName(),
+                isHost = room.hostUid == currentUserId,
+                fileFingerprint = fingerprint?.fingerprintHash.orEmpty(),
+                fileSizeBytes = fingerprint?.fileSizeBytes ?: 0L,
+                fileDurationMs = fingerprint?.durationMs ?: 0L,
+                fileLabel = fingerprint?.displayName.orEmpty(),
+                matchStatus = matchStatus,
+                syncStatus = _syncHealthStatus.value,
+                driftMs = _syncDriftMs.value,
+                memberUids = room.memberUids
+            )
+        }
+    }
+
+    fun selectLocalFileForDirectSync(uri: Uri) {
+        val room = _activeRoom.value ?: run {
+            showToast("Open an active Watch Party room first")
+            return
+        }
+        val isHost = room.hostUid == currentUserId
+        if (!isHost && WatchRoomMediaSource.fromRaw(room.mediaSourceType) != WatchRoomMediaSource.LOCAL_DIRECT_SYNC) {
+            showToast("Wait for the host to start Direct Playback Sync first")
+            return
+        }
+
+        runCatching {
+            appContext.contentResolver.takePersistableUriPermission(
+                uri,
+                Intent.FLAG_GRANT_READ_URI_PERMISSION
+            )
+        }
+
+        viewModelScope.launch {
+            _isFingerprintingLocalFile.value = true
+            val fpResult = runCatching { LocalMediaFingerprinter.fingerprintUri(appContext, uri) }
+            _isFingerprintingLocalFile.value = false
+
+            val fp = fpResult.getOrElse { err ->
+                showToast("Could not inspect local video: ${err.localizedMessage ?: "Permission denied"}")
+                return@launch
+            }
+
+            _localDirectFingerprint.value = fp
+            val parsedTitle = ReleaseFilenameParser.parse(fp.displayName).cleanTitle.ifBlank { fp.displayName }
+
+            if (isHost) {
+                val updateRes = firestoreRepo.updateRoomDirectPlaybackMedia(
+                    roomCode = room.roomCode,
+                    fingerprintHash = fp.fingerprintHash,
+                    fileSizeBytes = fp.fileSizeBytes,
+                    durationMs = fp.durationMs,
+                    formatLabel = fp.formatLabel,
+                    displayLabel = fp.displayName,
+                    mediaTitle = parsedTitle,
+                    resetPlayback = true
+                )
+                updateRes.fold(
+                    onSuccess = {
+                        val eval = MediaFingerprintMatcher.evaluate(
+                            targetFingerprint = fp.fingerprintHash,
+                            targetSizeBytes = fp.fileSizeBytes,
+                            targetDurationMs = fp.durationMs,
+                            localFingerprint = fp.fingerprintHash,
+                            localSizeBytes = fp.fileSizeBytes,
+                            localDurationMs = fp.durationMs
+                        )
+                        _localMatchEvaluation.value = eval
+                        lastPublishedDirectTargetHash = fp.fingerprintHash
+                        publishMyParticipantPresence(room, fp, ParticipantMatchStatus.READY)
+                        playerController.loadAndPlay(
+                            mediaId = room.roomCode,
+                            title = parsedTitle,
+                            rawSourceUrl = fp.contentUri,
+                            startPositionMs = 0L,
+                            autoPlay = false,
+                            isLocalDirectSync = true
+                        )
+                        _syncHealthStatus.value = SyncHealthStatus.PAUSED
+                        _syncDriftMs.value = 0L
+                        showToast("Direct Sync armed for \"$parsedTitle\" — participants can now match their copy")
+                    },
+                    onFailure = { err ->
+                        showToast("Could not bind Direct Sync video: ${err.localizedMessage}")
+                    }
+                )
+            } else {
+                val eval = MediaFingerprintMatcher.evaluate(
+                    targetFingerprint = room.directMediaFingerprint,
+                    targetSizeBytes = room.directMediaSizeBytes,
+                    targetDurationMs = room.directMediaDurationMs,
+                    localFingerprint = fp.fingerprintHash,
+                    localSizeBytes = fp.fileSizeBytes,
+                    localDurationMs = fp.durationMs
+                )
+                _localMatchEvaluation.value = eval
+                publishMyParticipantPresence(room, fp, eval.status)
+                if (eval.status == ParticipantMatchStatus.READY) {
+                    val expectedPos = WatchPartySyncEngine.computeExpectedPositionMs(
+                        authoritative = room.toAuthoritativeState(),
+                        nowMs = System.currentTimeMillis(),
+                        localDurationMs = fp.durationMs
+                    )
+                    playerController.loadAndPlay(
+                        mediaId = room.roomCode,
+                        title = room.mediaTitle.ifBlank { parsedTitle },
+                        rawSourceUrl = fp.contentUri,
+                        startPositionMs = expectedPos,
+                        autoPlay = room.playing,
+                        isLocalDirectSync = true
+                    )
+                    playerController.setPlaybackSpeed(room.playbackSpeed.toFloat())
+                    _syncHealthStatus.value = if (room.playing) SyncHealthStatus.IN_SYNC else SyncHealthStatus.PAUSED
+                    _syncDriftMs.value = 0L
+                    showToast("Matched host video! Ready for synchronized playback")
+                } else {
+                    _syncHealthStatus.value = SyncHealthStatus.WAITING_FOR_MEDIA
+                    showToast(eval.userFriendlyMessage)
+                }
+            }
+        }
+    }
+
+    fun startDirectSyncedPlayback() {
+        val room = _activeRoom.value ?: return
+        if (room.hostUid != currentUserId) {
+            showToast("Only the host can start the Direct Sync session")
+            return
+        }
+        val fp = _localDirectFingerprint.value
+        if (fp == null || _localMatchEvaluation.value?.status != ParticipantMatchStatus.READY) {
+            showToast("Select your local video file first")
+            return
+        }
+        if (playerState.value.sourceUrl != fp.contentUri) {
+            playerController.loadAndPlay(
+                mediaId = room.roomCode,
+                title = room.mediaTitle.ifBlank { fp.displayName },
+                rawSourceUrl = fp.contentUri,
+                startPositionMs = room.positionMs,
+                autoPlay = true,
+                isLocalDirectSync = true
+            )
+        } else {
+            playerController.setPlaying(true)
+        }
+        broadcastRoomPlayback(
+            playing = true,
+            positionMs = playerState.value.positionMs,
+            speed = playerState.value.playbackSpeed,
+            force = true
+        )
+        _syncHealthStatus.value = SyncHealthStatus.IN_SYNC
+    }
+
+    fun transferHostTo(participant: RoomParticipant) {
+        val room = _activeRoom.value ?: return
+        if (room.hostUid != currentUserId) {
+            showToast("Only the current host can transfer host controls")
+            return
+        }
+        if (participant.userId.startsWith("guest_")) {
+            showToast("Host role can only be transferred to a signed-in member")
+            return
+        }
+        viewModelScope.launch {
+            val res = firestoreRepo.transferRoomHost(
+                roomCode = room.roomCode,
+                newHostUid = participant.userId,
+                newHostName = participant.displayName
+            )
+            res.fold(
+                onSuccess = {
+                    publishMyParticipantPresence(
+                        room = room.copy(hostUid = participant.userId, hostName = participant.displayName),
+                        fingerprint = _localDirectFingerprint.value,
+                        matchStatus = _localMatchEvaluation.value?.status ?: ParticipantMatchStatus.READY
+                    )
+                    showToast("Transferred host controls to ${participant.displayName}")
+                },
+                onFailure = { err ->
+                    showToast("Could not transfer host: ${err.localizedMessage}")
+                }
+            )
+        }
+    }
+
     private fun resolveWatchRoomPlaybackUri(room: WatchRoom): String {
-        val isR2 = WatchRoomMediaSource.fromRaw(room.mediaSourceType) == WatchRoomMediaSource.R2_SHARED
+        val sourceMode = WatchRoomMediaSource.fromRaw(room.mediaSourceType)
+        if (sourceMode == WatchRoomMediaSource.LOCAL_DIRECT_SYNC) {
+            return if (_localMatchEvaluation.value?.status == ParticipantMatchStatus.READY) {
+                _localDirectFingerprint.value?.contentUri.orEmpty()
+            } else ""
+        }
+        val isR2 = sourceMode == WatchRoomMediaSource.R2_SHARED
         val r2Status = R2MediaStatus.fromRaw(room.r2Status)
         if (isR2 && r2Status == R2MediaStatus.READY && room.r2MediaId.isNotBlank()) {
             return R2PlaybackUrlResolver.buildKuroR2Uri(room.roomCode, room.r2MediaId)
@@ -735,30 +1076,93 @@ class KuroViewModel(
         return room.mediaUrl
     }
 
-    private fun applyRemoteRoomSync(room: WatchRoom) {
-        val currentSnap = playerState.value
-        val targetSourceUri = resolveWatchRoomPlaybackUri(room)
-        if (targetSourceUri.isNotBlank() && targetSourceUri != currentSnap.sourceUrl) {
-            playerController.loadAndPlay(
-                mediaId = room.roomCode,
-                title = room.mediaTitle.ifBlank { room.r2FileName.ifBlank { room.title } },
-                rawSourceUrl = targetSourceUri,
-                coverUrl = room.coverUrl,
-                startPositionMs = room.positionMs,
-                autoPlay = room.playing
+    private fun applyRemoteRoomSync(room: WatchRoom, forceHardSync: Boolean = false) {
+        if (isApplyingRemoteSync) return
+        isApplyingRemoteSync = true
+        try {
+            val currentSnap = playerState.value
+            val sourceMode = WatchRoomMediaSource.fromRaw(room.mediaSourceType)
+            if (sourceMode == WatchRoomMediaSource.LOCAL_DIRECT_SYNC &&
+                _localMatchEvaluation.value?.status != ParticipantMatchStatus.READY
+            ) {
+                _syncHealthStatus.value = SyncHealthStatus.WAITING_FOR_MEDIA
+                return
+            }
+
+            val authState = room.toAuthoritativeState()
+            val expectedPos = WatchPartySyncEngine.computeExpectedPositionMs(
+                authoritative = authState,
+                nowMs = System.currentTimeMillis(),
+                localDurationMs = currentSnap.durationMs
             )
-            return
+
+            val targetSourceUri = resolveWatchRoomPlaybackUri(room)
+            if (targetSourceUri.isNotBlank() && targetSourceUri != currentSnap.sourceUrl) {
+                playerController.loadAndPlay(
+                    mediaId = room.roomCode,
+                    title = room.mediaTitle.ifBlank {
+                        room.directMediaLabel.ifBlank { room.r2FileName.ifBlank { room.title } }
+                    },
+                    rawSourceUrl = targetSourceUri,
+                    coverUrl = room.coverUrl,
+                    startPositionMs = expectedPos,
+                    autoPlay = room.playing,
+                    isLocalDirectSync = sourceMode == WatchRoomMediaSource.LOCAL_DIRECT_SYNC
+                )
+                playerController.setPlaybackSpeed(room.playbackSpeed.toFloat())
+                _syncHealthStatus.value = if (room.playing) SyncHealthStatus.IN_SYNC else SyncHealthStatus.PAUSED
+                _syncDriftMs.value = 0L
+                return
+            }
+
+            val plan = WatchPartySyncEngine.evaluate(
+                authoritative = authState,
+                localPositionMs = currentSnap.positionMs,
+                localIsPlaying = currentSnap.isPlaying,
+                localDurationMs = currentSnap.durationMs,
+                nowMs = System.currentTimeMillis(),
+                forceHardSync = forceHardSync
+            )
+            _syncHealthStatus.value = plan.status
+            _syncDriftMs.value = plan.driftMs
+            if (plan.seekToMs != null) {
+                playerController.seekTo(plan.seekToMs)
+            }
+            playerController.setPlaying(plan.shouldPlay)
+            playerController.setPlaybackSpeed(plan.targetSpeed)
+        } finally {
+            isApplyingRemoteSync = false
         }
-        val driftMs = abs(currentSnap.positionMs - room.positionMs)
-        if (driftMs > 1600L) {
-            playerController.seekTo(room.positionMs)
-        }
-        playerController.setPlaying(room.playing)
-        playerController.setPlaybackSpeed(room.playbackSpeed.toFloat())
     }
 
-    fun broadcastRoomPlayback(playing: Boolean, positionMs: Long, speed: Float = playerState.value.playbackSpeed) {
+    fun broadcastRoomPlayback(
+        playing: Boolean,
+        positionMs: Long,
+        speed: Float = playerState.value.playbackSpeed,
+        force: Boolean = false
+    ) {
         val room = _activeRoom.value ?: return
+        val nowMs = System.currentTimeMillis()
+        val playChanged = lastPublishedPlaying != playing
+        val speedChanged = lastPublishedSpeed == null || abs((lastPublishedSpeed ?: speed) - speed) >= 0.05f
+        val deltaMs = positionMs - lastPublishedPositionMs
+
+        if (!force && !WatchPartySyncEngine.shouldPublishLocalChange(
+                lastPublishedMs = lastLocalSyncPublishMs,
+                nowMs = nowMs,
+                playStateChanged = playChanged,
+                speedChanged = speedChanged,
+                positionDeltaMs = deltaMs
+            )
+        ) {
+            return
+        }
+
+        lastLocalSyncPublishMs = nowMs
+        lastPublishedPositionMs = positionMs
+        lastPublishedPlaying = playing
+        lastPublishedSpeed = speed
+
         viewModelScope.launch {
             firestoreRepo.syncRoomPlayback(
                 roomCode = room.roomCode,
@@ -1164,7 +1568,13 @@ class KuroViewModel(
     }
 
     fun closeActiveRoomView() {
+        val room = _activeRoom.value
         leaveVoiceChannel()
+        if (room != null && room.hostUid != currentUserId) {
+            viewModelScope.launch {
+                firestoreRepo.leaveRoomAsMember(room.roomCode, room.memberUids)
+            }
+        }
         detachRoomListeners()
         _activeRoomCode.value = null
         _activeRoom.value = null
@@ -1174,8 +1584,17 @@ class KuroViewModel(
         roomObserverJob?.cancel()
         chatObserverJob?.cancel()
         voiceObserverJob?.cancel()
+        participantsObserverJob?.cancel()
+        syncDriftMonitorJob?.cancel()
         _chatMessages.value = emptyList()
         _voiceParticipants.value = emptyList()
+        _roomParticipants.value = emptyList()
+        _localDirectFingerprint.value = null
+        _localMatchEvaluation.value = null
+        _syncHealthStatus.value = SyncHealthStatus.IDLE
+        _syncDriftMs.value = 0L
+        hasAppliedInitialRoomSync = false
+        lastPublishedDirectTargetHash = null
     }
 
     // --- CASTING ---

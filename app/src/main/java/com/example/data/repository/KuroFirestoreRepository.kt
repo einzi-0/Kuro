@@ -8,7 +8,10 @@ import com.example.data.model.KuroThemePreset
 import com.example.data.model.LibraryItem
 import com.example.data.model.MediaKind
 import com.example.data.model.MediaSourceType
+import com.example.data.model.ParticipantMatchStatus
 import com.example.data.model.R2MediaStatus
+import com.example.data.model.RoomParticipant
+import com.example.data.model.SyncHealthStatus
 import com.example.data.model.UserProfile
 import com.example.data.model.VoiceParticipant
 import com.example.data.model.WatchRoom
@@ -427,6 +430,7 @@ class KuroFirestoreRepository(
                 "playing" to false,
                 "positionMs" to 0L,
                 "playbackSpeed" to 1.0,
+                "syncVersion" to 0L,
                 "lastSyncedByUid" to uid,
                 "e2eeSaltB64" to e2eeSaltB64.take(128),
                 "memberUids" to listOf(uid),
@@ -437,6 +441,11 @@ class KuroFirestoreRepository(
                 "r2MimeType" to "",
                 "r2FileSizeBytes" to 0L,
                 "r2ExpiresAtMs" to 0L,
+                "directMediaFingerprint" to "",
+                "directMediaSizeBytes" to 0L,
+                "directMediaDurationMs" to 0L,
+                "directMediaFormat" to "",
+                "directMediaLabel" to "",
                 "createdAt" to FieldValue.serverTimestamp(),
                 "updatedAt" to FieldValue.serverTimestamp()
             )
@@ -499,6 +508,7 @@ class KuroFirestoreRepository(
                 "playing" to playing,
                 "positionMs" to positionMs.coerceIn(0L, 86_400_000L),
                 "playbackSpeed" to playbackSpeed.coerceIn(0.25, 4.0),
+                "syncVersion" to FieldValue.increment(1L),
                 "lastSyncedByUid" to uid,
                 "updatedAt" to FieldValue.serverTimestamp()
             )
@@ -544,6 +554,7 @@ class KuroFirestoreRepository(
                 "r2MimeType" to r2MimeType.trim().take(80),
                 "r2FileSizeBytes" to r2FileSizeBytes.coerceIn(0L, 21_474_836_480L),
                 "r2ExpiresAtMs" to r2ExpiresAtMs.coerceAtLeast(0L),
+                "syncVersion" to FieldValue.increment(1L),
                 "lastSyncedByUid" to uid,
                 "updatedAt" to FieldValue.serverTimestamp()
             )
@@ -558,6 +569,103 @@ class KuroFirestoreRepository(
                 updates["playbackSpeed"] = 1.0
             }
             db.collection("rooms").document(safeCode).update(updates).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
+    /**
+     * Host-only update binding a locally fingerprinted video for Direct Playback Synchronisation
+     * (no upload to R2 required; each participant matches their local copy against this fingerprint).
+     */
+    suspend fun updateRoomDirectPlaybackMedia(
+        roomCode: String,
+        fingerprintHash: String,
+        fileSizeBytes: Long,
+        durationMs: Long,
+        formatLabel: String,
+        displayLabel: String,
+        mediaTitle: String,
+        resetPlayback: Boolean = true
+    ): Result<Unit> {
+        val safeCode = sanitizeDocId(roomCode.uppercase())
+        val path = "rooms/$safeCode"
+        return try {
+            val uid = requireUserId()
+            val safeHash = fingerprintHash.trim().replace(Regex("[^a-zA-Z0-9:_\\-]"), "").take(128)
+            val updates = mutableMapOf<String, Any>(
+                "mediaSourceType" to WatchRoomMediaSource.LOCAL_DIRECT_SYNC.name,
+                "mediaUrl" to "",
+                "mediaTitle" to mediaTitle.trim().ifBlank { displayLabel }.take(200),
+                "directMediaFingerprint" to safeHash,
+                "directMediaSizeBytes" to fileSizeBytes.coerceIn(0L, 1_099_511_627_776L),
+                "directMediaDurationMs" to durationMs.coerceIn(0L, 86_400_000L),
+                "directMediaFormat" to formatLabel.trim().take(24),
+                "directMediaLabel" to displayLabel.trim().take(255),
+                "syncVersion" to FieldValue.increment(1L),
+                "lastSyncedByUid" to uid,
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+            if (resetPlayback) {
+                updates["playing"] = false
+                updates["positionMs"] = 0L
+                updates["playbackSpeed"] = 1.0
+            }
+            db.collection("rooms").document(safeCode).update(updates).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun transferRoomHost(roomCode: String, newHostUid: String, newHostName: String): Result<Unit> {
+        val safeCode = sanitizeDocId(roomCode.uppercase())
+        val path = "rooms/$safeCode"
+        return try {
+            requireUserId()
+            db.collection("rooms").document(safeCode).update(
+                mapOf(
+                    "hostUid" to newHostUid.trim().take(128),
+                    "hostName" to newHostName.trim().ifBlank { "Host" }.take(80),
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun leaveRoomAsMember(roomCode: String, currentMembers: List<String>): Result<Unit> {
+        val safeCode = sanitizeDocId(roomCode.uppercase())
+        val path = "rooms/$safeCode"
+        return try {
+            val uid = requireActorId()
+            runCatching {
+                db.collection("rooms").document(safeCode)
+                    .collection("participants").document(uid).delete().await()
+            }
+            if (auth.currentUser != null && uid in currentMembers) {
+                val remaining = currentMembers.filter { it != uid }
+                if (remaining.isNotEmpty()) {
+                    db.collection("rooms").document(safeCode).update(
+                        mapOf(
+                            "memberUids" to remaining,
+                            "updatedAt" to FieldValue.serverTimestamp()
+                        )
+                    ).await()
+                }
+            }
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
@@ -586,6 +694,95 @@ class KuroFirestoreRepository(
             throw e
         } catch (e: Exception) {
             handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
+    // --- WATCH ROOM PARTICIPANTS & DIRECT PLAYBACK READINESS ---
+
+    fun observeRoomParticipants(roomCode: String): Flow<List<RoomParticipant>> = flow {
+        val uid = requireActorId()
+        val safeCode = sanitizeDocId(roomCode.uppercase())
+        val path = "rooms/$safeCode/participants"
+        emitAll(
+            db.collection("rooms").document(safeCode).collection("participants")
+                .whereArrayContains("memberUids", uid)
+                .snapshots()
+                .map { snapshot ->
+                    snapshot.toObjects(
+                        RoomParticipant::class.java,
+                        DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+                    ).sortedWith(compareByDescending<RoomParticipant> { it.isHost }.thenBy { it.displayName.lowercase() })
+                }
+                .wrapFirestoreFlow(uid, OperationType.LIST, path)
+        )
+    }
+
+    suspend fun upsertRoomParticipant(
+        roomCode: String,
+        displayName: String,
+        isHost: Boolean,
+        fileFingerprint: String,
+        fileSizeBytes: Long,
+        fileDurationMs: Long,
+        fileLabel: String,
+        matchStatus: ParticipantMatchStatus,
+        syncStatus: SyncHealthStatus,
+        driftMs: Long,
+        memberUids: List<String>
+    ): Result<Unit> {
+        val safeCode = sanitizeDocId(roomCode.uppercase())
+        var path = "rooms/$safeCode/participants/unknown"
+        return try {
+            val uid = requireActorId()
+            path = "rooms/$safeCode/participants/$uid"
+            val docRef = db.collection("rooms").document(safeCode)
+                .collection("participants").document(uid)
+            val scopedMembers = (memberUids + uid).distinct().take(20)
+            val safeName = displayName.trim().ifBlank { "Viewer" }.take(80)
+            val safeHash = fileFingerprint.trim().replace(Regex("[^a-zA-Z0-9:_\\-]"), "").take(128)
+            val clampedDrift = driftMs.coerceIn(-86_400_000L, 86_400_000L)
+
+            val snap = docRef.get().await()
+            if (!snap.exists()) {
+                val payload = mapOf(
+                    "userId" to uid,
+                    "displayName" to safeName,
+                    "isHost" to isHost,
+                    "fileFingerprint" to safeHash,
+                    "fileSizeBytes" to fileSizeBytes.coerceIn(0L, 1_099_511_627_776L),
+                    "fileDurationMs" to fileDurationMs.coerceIn(0L, 86_400_000L),
+                    "fileLabel" to fileLabel.trim().take(255),
+                    "matchStatus" to matchStatus.name,
+                    "syncStatus" to syncStatus.name,
+                    "driftMs" to clampedDrift,
+                    "memberUids" to scopedMembers,
+                    "createdAt" to FieldValue.serverTimestamp(),
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+                docRef.set(payload).await()
+            } else {
+                docRef.update(
+                    mapOf(
+                        "displayName" to safeName,
+                        "isHost" to isHost,
+                        "fileFingerprint" to safeHash,
+                        "fileSizeBytes" to fileSizeBytes.coerceIn(0L, 1_099_511_627_776L),
+                        "fileDurationMs" to fileDurationMs.coerceIn(0L, 86_400_000L),
+                        "fileLabel" to fileLabel.trim().take(255),
+                        "matchStatus" to matchStatus.name,
+                        "syncStatus" to syncStatus.name,
+                        "driftMs" to clampedDrift,
+                        "memberUids" to scopedMembers,
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                ).await()
+            }
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, path)
             Result.failure(e)
         }
     }

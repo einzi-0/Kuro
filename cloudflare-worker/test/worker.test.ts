@@ -1,6 +1,11 @@
 import { describe, expect, it } from "vitest";
 import { assertHostAuthorization, assertMemberPlaybackAuthorization } from "../src/auth/firestoreAuthz";
-import { computeR2MultipartLayout, DEFAULT_R2_PART_SIZE, presignR2S3Url } from "../src/r2/sigv4";
+import {
+  buildCanonicalQueryString,
+  computeR2MultipartLayout,
+  DEFAULT_R2_PART_SIZE,
+  presignR2S3Url,
+} from "../src/r2/sigv4";
 import { buildRoomMediaObjectKey, FirestoreWatchRoom, HttpError } from "../src/types";
 
 describe("Cloudflare R2 Multipart Layout", () => {
@@ -25,6 +30,31 @@ describe("Cloudflare R2 Multipart Layout", () => {
 });
 
 describe("AWS SigV4 R2 S3 Presigning", () => {
+  it("sorts canonical query parameters strictly by ASCII code-point order (X-Amz-* BEFORE partNumber & uploadId)", () => {
+    const canonical = buildCanonicalQueryString([
+      ["partNumber", "1"],
+      ["uploadId", "abc+123/xyz=="],
+      ["X-Amz-Algorithm", "AWS4-HMAC-SHA256"],
+      ["X-Amz-Credential", "AKIA/20260115/auto/s3/aws4_request"],
+      ["X-Amz-Date", "20260115T120000Z"],
+      ["X-Amz-Expires", "900"],
+      ["X-Amz-SignedHeaders", "host"],
+    ]);
+
+    const keys = canonical.split("&").map((pair) => pair.split("=")[0]);
+    expect(keys).toEqual([
+      "X-Amz-Algorithm",
+      "X-Amz-Credential",
+      "X-Amz-Date",
+      "X-Amz-Expires",
+      "X-Amz-SignedHeaders",
+      "partNumber",
+      "uploadId",
+    ]);
+    // Verify RFC 3986 encoding of base64 uploadId characters (+, /, =)
+    expect(canonical).toContain("uploadId=abc%2B123%2Fxyz%3D%3D");
+  });
+
   it("generates a deterministic presigned GET URL on the R2 S3 API endpoint", async () => {
     const url = await presignR2S3Url({
       method: "GET",
@@ -46,8 +76,38 @@ describe("AWS SigV4 R2 S3 Presigning", () => {
     expect(parsed.searchParams.get("X-Amz-Signature")).toMatch(/^[0-9a-f]{64}$/);
   });
 
-  it("includes uploadId and partNumber query parameters for multipart PUT signing", async () => {
+  it("places X-Amz-* query params before partNumber and uploadId in multipart PUT URLs and matches AWS SigV4", async () => {
     const url = await presignR2S3Url({
+      method: "PUT",
+      accountId: " abc123account \n",
+      bucketName: "kuro-watchparty-media",
+      objectKey: "rooms/KURO99/m_1234567890abcdef",
+      accessKeyId: "AKIAEXAMPLEKEY\n",
+      secretAccessKey: "SECRETEXAMPLEKEY\n",
+      expiresInSeconds: 900,
+      queryParams: { partNumber: "1", uploadId: "AB~upload+id/with=chars" },
+      now: new Date("2026-01-15T12:00:00.000Z"),
+    });
+
+    const parsed = new URL(url);
+    expect(parsed.origin).toBe("https://abc123account.r2.cloudflarestorage.com");
+    const rawQuery = url.split("?")[1] || "";
+    const keysInOrder = rawQuery.split("&").map((kv) => kv.split("=")[0]);
+    expect(keysInOrder).toEqual([
+      "X-Amz-Algorithm",
+      "X-Amz-Credential",
+      "X-Amz-Date",
+      "X-Amz-Expires",
+      "X-Amz-SignedHeaders",
+      "partNumber",
+      "uploadId",
+      "X-Amz-Signature",
+    ]);
+    expect(parsed.searchParams.get("partNumber")).toBe("1");
+    expect(parsed.searchParams.get("uploadId")).toBe("AB~upload+id/with=chars");
+    expect(parsed.searchParams.get("X-Amz-Signature")).toMatch(/^[0-9a-f]{64}$/);
+    // Regression guard: ensure trimming whitespace produces identical signature to clean inputs
+    const cleanUrl = await presignR2S3Url({
       method: "PUT",
       accountId: "abc123account",
       bucketName: "kuro-watchparty-media",
@@ -55,14 +115,10 @@ describe("AWS SigV4 R2 S3 Presigning", () => {
       accessKeyId: "AKIAEXAMPLEKEY",
       secretAccessKey: "SECRETEXAMPLEKEY",
       expiresInSeconds: 900,
-      queryParams: { partNumber: "3", uploadId: "upload_xyz" },
+      queryParams: { partNumber: "1", uploadId: "AB~upload+id/with=chars" },
       now: new Date("2026-01-15T12:00:00.000Z"),
     });
-
-    const parsed = new URL(url);
-    expect(parsed.searchParams.get("partNumber")).toBe("3");
-    expect(parsed.searchParams.get("uploadId")).toBe("upload_xyz");
-    expect(parsed.searchParams.get("X-Amz-Signature")).toMatch(/^[0-9a-f]{64}$/);
+    expect(url).toBe(cleanUrl);
   });
 });
 

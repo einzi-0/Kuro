@@ -46,6 +46,15 @@ export async function handlePlaybackUrl(
     ttlSec = Math.min(ttlSec, remainingSec);
   }
 
+  if (
+    !env.R2_ACCOUNT_ID?.trim() ||
+    !env.R2_BUCKET_NAME?.trim() ||
+    !env.R2_ACCESS_KEY_ID?.trim() ||
+    !env.R2_SECRET_ACCESS_KEY?.trim()
+  ) {
+    throw new HttpError(500, "R2_CREDENTIALS_MISSING", "Worker R2 S3 signing credentials are not configured.");
+  }
+
   const now = new Date(nowMs);
   const signedUrl = await presignR2S3Url({
     method: "GET",

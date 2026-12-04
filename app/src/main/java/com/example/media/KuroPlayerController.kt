@@ -10,6 +10,7 @@ import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
+import androidx.media3.common.TrackSelectionOverride
 import androidx.media3.common.Tracks
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DataSource
@@ -20,6 +21,7 @@ import androidx.media3.datasource.okhttp.OkHttpDataSource
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.SeekParameters
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.exoplayer.upstream.DefaultLoadErrorHandlingPolicy
 import androidx.media3.exoplayer.upstream.LoadErrorHandlingPolicy
@@ -49,6 +51,13 @@ data class AudioTrackOption(
     val selected: Boolean
 )
 
+data class SubtitleTrackOption(
+    val groupIndex: Int,
+    val trackIndex: Int,
+    val label: String,
+    val selected: Boolean
+)
+
 data class PlayerUiSnapshot(
     val mediaId: String = "",
     val title: String = "",
@@ -63,11 +72,14 @@ data class PlayerUiSnapshot(
     val lowEndMode: Boolean = false,
     val transcodeProfile: TranscodeProfile = TranscodeProfile.ORIGINAL,
     val audioTracks: List<AudioTrackOption> = emptyList(),
+    val subtitleTracks: List<SubtitleTrackOption> = emptyList(),
+    val subtitlesEnabled: Boolean = true,
     val embeddedSubtitleText: String = "",
     val errorMessage: String? = null,
     val audioEnergy: Float = 0.25f,
     val isOfflineVault: Boolean = false,
-    val isR2SharedStream: Boolean = false
+    val isR2SharedStream: Boolean = false,
+    val isLocalDirectSync: Boolean = false
 )
 
 /**
@@ -195,12 +207,12 @@ class KuroPlayerController(
 
         val loadControl = if (lowEndMode) {
             DefaultLoadControl.Builder()
-                .setBufferDurationsMs(4_000, 14_000, 1_000, 2_000)
+                .setBufferDurationsMs(4_000, 14_000, 750, 1_500)
                 .setPrioritizeTimeOverSizeThresholds(true)
                 .build()
         } else {
             DefaultLoadControl.Builder()
-                .setBufferDurationsMs(15_000, 50_000, 1_500, 3_000)
+                .setBufferDurationsMs(12_000, 45_000, 800, 1_800)
                 .build()
         }
 
@@ -226,6 +238,7 @@ class KuroPlayerController(
         val exo = ExoPlayer.Builder(context, renderersFactory)
             .setMediaSourceFactory(mediaSourceFactory)
             .setLoadControl(loadControl)
+            .setSeekParameters(SeekParameters.EXACT)
             .setAudioAttributes(audioAttributes, true)
             .setHandleAudioBecomingNoisy(true)
             .build()
@@ -246,32 +259,58 @@ class KuroPlayerController(
             }
 
             override fun onTracksChanged(tracks: Tracks) {
-                val options = mutableListOf<AudioTrackOption>()
+                val audioOptions = mutableListOf<AudioTrackOption>()
+                val subOptions = mutableListOf<SubtitleTrackOption>()
                 tracks.groups.forEachIndexed { gIdx, group ->
-                    if (group.type == C.TRACK_TYPE_AUDIO) {
-                        for (tIdx in 0 until group.length) {
-                            val format = group.getTrackFormat(tIdx)
-                            val lang = format.language?.uppercase() ?: "UND"
-                            val ch = if (format.channelCount > 0) "${format.channelCount}ch" else ""
-                            val rate = if (format.sampleRate > 0) "${format.sampleRate / 1000}kHz" else ""
-                            val codec = format.codecs ?: format.sampleMimeType?.substringAfter('/') ?: "Audio"
-                            val label = listOf(lang, codec, ch, rate).filter { it.isNotBlank() }.joinToString(" • ")
-                            options.add(
-                                AudioTrackOption(
-                                    groupIndex = gIdx,
-                                    trackIndex = tIdx,
-                                    label = label,
-                                    selected = group.isTrackSelected(tIdx)
+                    when (group.type) {
+                        C.TRACK_TYPE_AUDIO -> {
+                            for (tIdx in 0 until group.length) {
+                                val format = group.getTrackFormat(tIdx)
+                                val lang = format.language?.uppercase() ?: "UND"
+                                val ch = if (format.channelCount > 0) "${format.channelCount}ch" else ""
+                                val rate = if (format.sampleRate > 0) "${format.sampleRate / 1000}kHz" else ""
+                                val codec = format.codecs ?: format.sampleMimeType?.substringAfter('/') ?: "Audio"
+                                val label = listOf(lang, codec, ch, rate).filter { it.isNotBlank() }.joinToString(" • ")
+                                audioOptions.add(
+                                    AudioTrackOption(
+                                        groupIndex = gIdx,
+                                        trackIndex = tIdx,
+                                        label = label,
+                                        selected = group.isTrackSelected(tIdx)
+                                    )
                                 )
-                            )
+                            }
+                        }
+                        C.TRACK_TYPE_TEXT -> {
+                            for (tIdx in 0 until group.length) {
+                                val format = group.getTrackFormat(tIdx)
+                                val lang = format.language?.uppercase() ?: "UND"
+                                val name = format.label?.takeIf { it.isNotBlank() }
+                                val mime = format.sampleMimeType?.substringAfter('/')?.uppercase() ?: "SUB"
+                                val label = listOfNotNull(name, lang, mime).distinct().joinToString(" • ")
+                                subOptions.add(
+                                    SubtitleTrackOption(
+                                        groupIndex = gIdx,
+                                        trackIndex = tIdx,
+                                        label = label,
+                                        selected = group.isTrackSelected(tIdx)
+                                    )
+                                )
+                            }
                         }
                     }
                 }
-                _state.value = _state.value.copy(audioTracks = options)
+                _state.value = _state.value.copy(
+                    audioTracks = audioOptions,
+                    subtitleTracks = subOptions
+                )
             }
 
             override fun onCues(cueGroup: androidx.media3.common.text.CueGroup) {
-                val text = cueGroup.cues.mapNotNull { it.text?.toString() }.joinToString("\n")
+                val text = cueGroup.cues
+                    .mapNotNull { it.text?.toString()?.trim()?.takeIf { s -> s.isNotEmpty() } }
+                    .distinct()
+                    .joinToString("\n")
                 _state.value = _state.value.copy(embeddedSubtitleText = text)
             }
 
@@ -330,7 +369,8 @@ class KuroPlayerController(
         rawSourceUrl: String,
         coverUrl: String = "",
         startPositionMs: Long = 0L,
-        autoPlay: Boolean = true
+        autoPlay: Boolean = true,
+        isLocalDirectSync: Boolean = false
     ) {
         val resolvedUrl = resolveStreamUrl(rawSourceUrl)
         val isVault = resolvedUrl.startsWith("kurovault://")
@@ -342,8 +382,10 @@ class KuroPlayerController(
             sourceUrl = rawSourceUrl,
             coverUrl = coverUrl,
             errorMessage = null,
+            embeddedSubtitleText = "",
             isOfflineVault = isVault,
-            isR2SharedStream = r2Ref != null
+            isR2SharedStream = r2Ref != null,
+            isLocalDirectSync = isLocalDirectSync
         )
 
         if (resolvedUrl.startsWith("magnet:", ignoreCase = true)) {
@@ -363,6 +405,60 @@ class KuroPlayerController(
             exo.seekTo(startPositionMs)
         }
         exo.playWhenReady = autoPlay
+    }
+
+    fun retryPlayback() {
+        val cur = _state.value
+        if (cur.sourceUrl.isBlank()) return
+        val r2Ref = R2PlaybackUrlResolver.parseKuroR2Uri(cur.sourceUrl)
+        if (r2Ref != null) {
+            r2PlaybackUrlResolver?.invalidate(r2Ref.roomCode, r2Ref.mediaId)
+        }
+        loadAndPlay(
+            mediaId = cur.mediaId,
+            title = cur.title,
+            rawSourceUrl = cur.sourceUrl,
+            coverUrl = cur.coverUrl,
+            startPositionMs = cur.positionMs,
+            autoPlay = true,
+            isLocalDirectSync = cur.isLocalDirectSync
+        )
+    }
+
+    fun setSubtitlesEnabled(enabled: Boolean) {
+        _state.value = _state.value.copy(subtitlesEnabled = enabled)
+        player?.let { exo ->
+            exo.trackSelectionParameters = exo.trackSelectionParameters
+                .buildUpon()
+                .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, !enabled)
+                .build()
+        }
+    }
+
+    fun selectEmbeddedSubtitleTrack(groupIndex: Int, trackIndex: Int) {
+        val exo = player ?: return
+        val groups = exo.currentTracks.groups
+        if (groupIndex !in groups.indices) return
+        val group = groups[groupIndex]
+        if (group.type != C.TRACK_TYPE_TEXT || trackIndex !in 0 until group.length) return
+        exo.trackSelectionParameters = exo.trackSelectionParameters
+            .buildUpon()
+            .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false)
+            .setOverrideForType(TrackSelectionOverride(group.mediaTrackGroup, listOf(trackIndex)))
+            .build()
+        _state.value = _state.value.copy(subtitlesEnabled = true)
+    }
+
+    fun selectAudioTrack(groupIndex: Int, trackIndex: Int) {
+        val exo = player ?: return
+        val groups = exo.currentTracks.groups
+        if (groupIndex !in groups.indices) return
+        val group = groups[groupIndex]
+        if (group.type != C.TRACK_TYPE_AUDIO || trackIndex !in 0 until group.length) return
+        exo.trackSelectionParameters = exo.trackSelectionParameters
+            .buildUpon()
+            .setOverrideForType(TrackSelectionOverride(group.mediaTrackGroup, listOf(trackIndex)))
+            .build()
     }
 
     private fun scheduleProactiveR2Refresh(ref: com.example.data.r2.KuroR2MediaRef?) {

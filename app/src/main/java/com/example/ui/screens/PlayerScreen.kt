@@ -4,6 +4,7 @@ import android.app.Activity
 import android.content.Context
 import android.media.AudioManager
 import android.net.Uri
+import android.view.View
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -13,6 +14,7 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -31,6 +33,7 @@ import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -50,10 +53,12 @@ import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PictureInPictureAlt
 import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Subtitles
 import androidx.compose.material.icons.rounded.Sync
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
@@ -66,6 +71,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -95,6 +101,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
+import com.example.data.model.SyncHealthStatus
 import com.example.data.model.TranscodeProfile
 import com.example.media.SubtitleEngine
 import com.example.ui.components.AudioSpectrumBars
@@ -123,6 +130,7 @@ fun PlayerScreen(
     val loadedSubtitle by viewModel.loadedSubtitle.collectAsStateWithLifecycle()
     val activeRoom by viewModel.activeRoom.collectAsStateWithLifecycle()
     val chatMessages by viewModel.chatMessages.collectAsStateWithLifecycle()
+    val syncHealth by viewModel.syncHealthStatus.collectAsStateWithLifecycle()
 
     val exoPlayer = remember { viewModel.playerController.getOrCreatePlayer() }
 
@@ -158,9 +166,26 @@ fun PlayerScreen(
         }
     }
 
-    val activeExternalCues = remember(loadedSubtitle, playerSnap.positionMs, prefs.subtitleStyle.syncOffsetMs) {
-        SubtitleEngine.activeCuesAt(
-            track = loadedSubtitle,
+    // Auto-hide controls cleanly while video is actively playing
+    LaunchedEffect(controlsVisible, playerSnap.isPlaying, showSubtitleSheet, showAudioDecodeSheet, showChatDrawer) {
+        if (controlsVisible && playerSnap.isPlaying && !showSubtitleSheet && !showAudioDecodeSheet && !showChatDrawer) {
+            delay(4500L)
+            controlsVisible = false
+        }
+    }
+
+    // Single source of truth for subtitle rendering (prevents external + embedded duplication)
+    val displayLines = remember(
+        playerSnap.subtitlesEnabled,
+        loadedSubtitle,
+        playerSnap.embeddedSubtitleText,
+        playerSnap.positionMs,
+        prefs.subtitleStyle.syncOffsetMs
+    ) {
+        SubtitleEngine.resolveVisibleCues(
+            subtitlesEnabled = playerSnap.subtitlesEnabled,
+            externalTrack = loadedSubtitle,
+            embeddedText = playerSnap.embeddedSubtitleText,
             positionMs = playerSnap.positionMs,
             syncOffsetMs = prefs.subtitleStyle.syncOffsetMs
         )
@@ -171,17 +196,21 @@ fun PlayerScreen(
             .fillMaxSize()
             .background(Color.Black)
     ) {
-        // Hardware-Accelerated Media3 Video Surface
+        // Hardware-Accelerated Media3 Video Surface (native SubtitleView disabled so Compose is the sole renderer)
         AndroidView(
             factory = { ctx ->
                 PlayerView(ctx).apply {
                     useController = false
                     resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
+                    subtitleView?.visibility = View.GONE
                     player = exoPlayer
                 }
             },
             update = { view ->
                 if (view.player != exoPlayer) view.player = exoPlayer
+                if (view.subtitleView?.visibility != View.GONE) {
+                    view.subtitleView?.visibility = View.GONE
+                }
             },
             modifier = Modifier.fillMaxSize()
         )
@@ -268,13 +297,8 @@ fun PlayerScreen(
             )
         }
 
-        // Custom Styled ASS / SRT / VTT Subtitle Renderer Overlay
+        // Single-Renderer Styled ASS / SRT / VTT Subtitle Overlay
         val style = prefs.subtitleStyle
-        val displayLines = if (activeExternalCues.isNotEmpty()) {
-            activeExternalCues
-        } else if (playerSnap.embeddedSubtitleText.isNotBlank()) {
-            listOf(com.example.media.SubtitleCue(0, 1, playerSnap.embeddedSubtitleText))
-        } else emptyList()
 
         if (displayLines.isNotEmpty()) {
             Column(
@@ -354,18 +378,33 @@ fun PlayerScreen(
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    Text("Playback Notice", style = MaterialTheme.typography.titleMedium)
+                    Text(
+                        text = "Playback Notice",
+                        style = MaterialTheme.typography.titleMedium,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
                     Text(
                         text = playerSnap.errorMessage!!,
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.error,
                         textAlign = TextAlign.Center
                     )
-                    Button(
-                        onClick = { viewModel.playerController.clearError() },
-                        shape = RoundedCornerShape(20.dp)
-                    ) {
-                        Text("Dismiss")
+                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Button(
+                            onClick = { viewModel.playerController.retryPlayback() },
+                            shape = RoundedCornerShape(20.dp),
+                            modifier = Modifier.testTag("player_retry_button")
+                        ) {
+                            Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("Retry")
+                        }
+                        OutlinedButton(
+                            onClick = { viewModel.playerController.clearError() },
+                            shape = RoundedCornerShape(20.dp)
+                        ) {
+                            Text("Dismiss")
+                        }
                     }
                 }
             }
@@ -424,8 +463,21 @@ fun PlayerScreen(
                             if (playerSnap.isOfflineVault) {
                                 GlassTagPill("AES-256 VAULT", accent = MaterialTheme.colorScheme.secondary)
                             }
+                            if (playerSnap.isLocalDirectSync) {
+                                GlassTagPill("DIRECT SYNC", accent = MaterialTheme.colorScheme.secondary)
+                            }
                             if (activeRoom != null) {
                                 GlassTagPill("PARTY ${activeRoom!!.roomCode}")
+                                if (syncHealth != SyncHealthStatus.IDLE) {
+                                    GlassTagPill(
+                                        text = syncHealth.label.uppercase(),
+                                        accent = if (syncHealth == SyncHealthStatus.IN_SYNC) {
+                                            MaterialTheme.colorScheme.secondary
+                                        } else {
+                                            MaterialTheme.colorScheme.primary
+                                        }
+                                    )
+                                }
                             }
                             GlassTagPill(
                                 if (playerSnap.hardwareAccelEnabled) "HW DECODER" else "SW DECODER",
@@ -570,16 +622,26 @@ fun PlayerScreen(
                         OutlinedButton(
                             onClick = { showSubtitleSheet = true },
                             shape = RoundedCornerShape(20.dp),
+                            colors = ButtonDefaults.outlinedButtonColors(contentColor = Color.White),
+                            border = BorderStroke(1.dp, Color.White.copy(alpha = 0.35f)),
                             modifier = Modifier.testTag("player_subtitles_button")
                         ) {
                             Icon(Icons.Rounded.Subtitles, contentDescription = null, modifier = Modifier.size(18.dp))
                             Spacer(Modifier.width(6.dp))
-                            Text(loadedSubtitle?.format?.label ?: "ASS / SRT / VTT")
+                            Text(
+                                when {
+                                    !playerSnap.subtitlesEnabled -> "Subtitles Off"
+                                    loadedSubtitle != null -> loadedSubtitle!!.format.label
+                                    else -> "Subtitles"
+                                }
+                            )
                         }
 
                         OutlinedButton(
                             onClick = { showAudioDecodeSheet = true },
                             shape = RoundedCornerShape(20.dp),
+                            colors = ButtonDefaults.outlinedButtonColors(contentColor = Color.White),
+                            border = BorderStroke(1.dp, Color.White.copy(alpha = 0.35f)),
                             modifier = Modifier.testTag("player_audio_decode_button")
                         ) {
                             Icon(Icons.Rounded.Tune, contentDescription = null, modifier = Modifier.size(18.dp))
@@ -610,11 +672,12 @@ fun PlayerScreen(
         }
     }
 
-    // Subtitle Style & Auto-Sync Bottom Sheet
+    // Subtitle Style, Track Picker & Auto-Sync Bottom Sheet
     if (showSubtitleSheet) {
         ModalBottomSheet(
             onDismissRequest = { showSubtitleSheet = false },
             containerColor = MaterialTheme.colorScheme.surface,
+            contentColor = MaterialTheme.colorScheme.onSurface,
             shape = RoundedCornerShape(topStart = 32.dp, topEnd = 32.dp)
         ) {
             val st = prefs.subtitleStyle
@@ -624,7 +687,23 @@ fun PlayerScreen(
                     .padding(horizontal = 22.dp, vertical = 12.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                Text("Subtitles • ASS / SRT / VTT", style = MaterialTheme.typography.headlineMedium)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "Subtitles • ASS / SRT / VTT",
+                        style = MaterialTheme.typography.headlineMedium,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                    Switch(
+                        checked = playerSnap.subtitlesEnabled,
+                        onCheckedChange = { viewModel.playerController.setSubtitlesEnabled(it) },
+                        modifier = Modifier.testTag("subtitle_enabled_switch")
+                    )
+                }
+
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     Button(
                         onClick = { subtitlePicker.launch(arrayOf("*/*")) },
@@ -633,7 +712,7 @@ fun PlayerScreen(
                     ) {
                         Icon(Icons.Rounded.FolderOpen, contentDescription = null)
                         Spacer(Modifier.width(6.dp))
-                        Text("Load Subtitle")
+                        Text("Load External")
                     }
                     OutlinedButton(
                         onClick = { viewModel.autoSyncSubtitles() },
@@ -645,8 +724,42 @@ fun PlayerScreen(
                         Text("Auto-Sync")
                     }
                 }
+
                 if (loadedSubtitle != null) {
-                    GlassTagPill("${loadedSubtitle!!.name} (${loadedSubtitle!!.cues.size} cues)")
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        GlassTagPill("${loadedSubtitle!!.name} (${loadedSubtitle!!.cues.size} cues)")
+                        TextButton(onClick = { viewModel.clearSubtitleTrack() }) {
+                            Text("Clear External", color = MaterialTheme.colorScheme.error)
+                        }
+                    }
+                }
+
+                if (playerSnap.subtitleTracks.isNotEmpty()) {
+                    Text(
+                        text = "Embedded Subtitle Tracks",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        items(playerSnap.subtitleTracks) { track ->
+                            FilterChip(
+                                selected = track.selected && loadedSubtitle == null && playerSnap.subtitlesEnabled,
+                                onClick = {
+                                    viewModel.clearSubtitleTrack()
+                                    viewModel.playerController.selectEmbeddedSubtitleTrack(
+                                        track.groupIndex,
+                                        track.trackIndex
+                                    )
+                                },
+                                label = { Text(track.label, maxLines = 1) },
+                                shape = RoundedCornerShape(16.dp)
+                            )
+                        }
+                    }
                 }
 
                 Text("Font Size: ${st.fontSizeSp.toInt()} sp", style = MaterialTheme.typography.labelLarge)
@@ -686,11 +799,12 @@ fun PlayerScreen(
         }
     }
 
-    // Decoding, Hardware Acceleration & High-Res Audio Transcoding Sheet
+    // Decoding, Hardware Acceleration, Audio Tracks & High-Res Audio Transcoding Sheet
     if (showAudioDecodeSheet) {
         ModalBottomSheet(
             onDismissRequest = { showAudioDecodeSheet = false },
             containerColor = MaterialTheme.colorScheme.surface,
+            contentColor = MaterialTheme.colorScheme.onSurface,
             shape = RoundedCornerShape(topStart = 32.dp, topEnd = 32.dp)
         ) {
             Column(
@@ -700,6 +814,25 @@ fun PlayerScreen(
                 verticalArrangement = Arrangement.spacedBy(14.dp)
             ) {
                 Text("Decoder & Hi-Res Audio", style = MaterialTheme.typography.headlineMedium)
+
+                if (playerSnap.audioTracks.isNotEmpty()) {
+                    Text("Audio Tracks", style = MaterialTheme.typography.titleMedium)
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        items(playerSnap.audioTracks) { track ->
+                            FilterChip(
+                                selected = track.selected,
+                                onClick = {
+                                    viewModel.playerController.selectAudioTrack(
+                                        track.groupIndex,
+                                        track.trackIndex
+                                    )
+                                },
+                                label = { Text(track.label, maxLines = 1) },
+                                shape = RoundedCornerShape(16.dp)
+                            )
+                        }
+                    }
+                }
 
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -728,7 +861,7 @@ fun PlayerScreen(
                             onClick = {
                                 viewModel.playerController.setPlaybackSpeed(spd)
                                 if (activeRoom != null) {
-                                    viewModel.broadcastRoomPlayback(playerSnap.isPlaying, playerSnap.positionMs, spd)
+                                    viewModel.broadcastRoomPlayback(playerSnap.isPlaying, playerSnap.positionMs, spd, force = true)
                                 }
                             },
                             label = { Text("${spd}x") },

@@ -46,15 +46,32 @@ function toHex(bytes: ArrayBuffer | Uint8Array): string {
   return out;
 }
 
-function encodeRfc3986(str: string): string {
+export function encodeRfc3986(str: string): string {
   return encodeURIComponent(str).replace(
     /[!'()*]/g,
     (c) => `%${c.charCodeAt(0).toString(16).toUpperCase()}`
   );
 }
 
+/**
+ * Builds an AWS Signature Version 4 CanonicalQueryString:
+ * 1. RFC 3986-encodes every parameter name and value.
+ * 2. Sorts strictly by binary/UTF-8 code point order (uppercase 'X' = 0x58 BEFORE lowercase 'p' = 0x70 / 'u' = 0x75).
+ *    NEVER use localeCompare(), which is case-insensitive and breaks multipart PUT signatures containing partNumber & uploadId.
+ */
+export function buildCanonicalQueryString(entries: Array<[string, string]>): string {
+  const encoded: Array<[string, string]> = entries.map(([k, v]) => [encodeRfc3986(k), encodeRfc3986(v)]);
+  encoded.sort((a, b) => {
+    if (a[0] !== b[0]) return a[0] < b[0] ? -1 : 1;
+    if (a[1] !== b[1]) return a[1] < b[1] ? -1 : 1;
+    return 0;
+  });
+  return encoded.map(([k, v]) => `${k}=${v}`).join("&");
+}
+
 function encodeS3Path(path: string): string {
   return path
+    .replace(/^\/+/, "")
     .split("/")
     .map((segment) => encodeRfc3986(segment))
     .join("/");
@@ -105,10 +122,20 @@ export interface PresignR2Params {
  * arbitrary HTTP `Range` requests on presigned GET URLs and OkHttp to stream PUT parts directly.
  */
 export async function presignR2S3Url(params: PresignR2Params): Promise<string> {
+  const accountId = params.accountId.trim();
+  const bucketName = params.bucketName.trim();
+  const objectKey = params.objectKey.trim().replace(/^\/+/, "");
+  const accessKeyId = params.accessKeyId.trim();
+  const secretAccessKey = params.secretAccessKey.trim();
+
+  if (!accountId || !bucketName || !objectKey || !accessKeyId || !secretAccessKey) {
+    throw new Error("Missing required R2 S3 signing parameters.");
+  }
+
   const region = "auto";
   const service = "s3";
-  const host = `${params.accountId}.r2.cloudflarestorage.com`;
-  const canonicalUri = `/${encodeS3Path(`${params.bucketName}/${params.objectKey}`)}`;
+  const host = `${accountId}.r2.cloudflarestorage.com`;
+  const canonicalUri = `/${encodeS3Path(`${bucketName}/${objectKey}`)}`;
 
   const clampedExpiry = Math.max(60, Math.min(Math.floor(params.expiresInSeconds), 604_800));
   const { amzDate, dateStamp } = formatAmzTimestamps(params.now ?? new Date());
@@ -116,7 +143,7 @@ export async function presignR2S3Url(params: PresignR2Params): Promise<string> {
 
   const allQuery: Array<[string, string]> = [
     ["X-Amz-Algorithm", "AWS4-HMAC-SHA256"],
-    ["X-Amz-Credential", `${params.accessKeyId}/${credentialScope}`],
+    ["X-Amz-Credential", `${accessKeyId}/${credentialScope}`],
     ["X-Amz-Date", amzDate],
     ["X-Amz-Expires", String(clampedExpiry)],
     ["X-Amz-SignedHeaders", "host"],
@@ -128,11 +155,7 @@ export async function presignR2S3Url(params: PresignR2Params): Promise<string> {
     }
   }
 
-  allQuery.sort((a, b) => (a[0] === b[0] ? a[1].localeCompare(b[1]) : a[0].localeCompare(b[0])));
-
-  const canonicalQueryString = allQuery
-    .map(([k, v]) => `${encodeRfc3986(k)}=${encodeRfc3986(v)}`)
-    .join("&");
+  const canonicalQueryString = buildCanonicalQueryString(allQuery);
 
   const canonicalHeaders = `host:${host}\n`;
   const canonicalRequest = [
@@ -151,7 +174,7 @@ export async function presignR2S3Url(params: PresignR2Params): Promise<string> {
     await sha256Hex(canonicalRequest),
   ].join("\n");
 
-  const kDate = await hmacSha256(new TextEncoder().encode(`AWS4${params.secretAccessKey}`), dateStamp);
+  const kDate = await hmacSha256(new TextEncoder().encode(`AWS4${secretAccessKey}`), dateStamp);
   const kRegion = await hmacSha256(kDate, region);
   const kService = await hmacSha256(kRegion, service);
   const kSigning = await hmacSha256(kService, "aws4_request");

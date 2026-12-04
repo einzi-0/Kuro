@@ -127,9 +127,11 @@ service cloud.firestore {
              data.keys().hasOnly([
                'hostUid', 'hostName', 'roomCode', 'title', 'mode', 'status',
                'mediaUrl', 'mediaTitle', 'coverUrl', 'playing', 'positionMs',
-               'playbackSpeed', 'lastSyncedByUid', 'e2eeSaltB64', 'memberUids',
+               'playbackSpeed', 'syncVersion', 'lastSyncedByUid', 'e2eeSaltB64', 'memberUids',
                'mediaSourceType', 'r2MediaId', 'r2Status', 'r2FileName',
                'r2MimeType', 'r2FileSizeBytes', 'r2ExpiresAtMs',
+               'directMediaFingerprint', 'directMediaSizeBytes', 'directMediaDurationMs',
+               'directMediaFormat', 'directMediaLabel',
                'createdAt', 'updatedAt'
              ]) &&
              data.hostUid is string && data.hostUid.size() >= 1 && data.hostUid.size() <= 128 &&
@@ -145,17 +147,94 @@ service cloud.firestore {
              data.playing is bool &&
              data.positionMs is int && data.positionMs >= 0 && data.positionMs <= 86400000 &&
              data.playbackSpeed is number && data.playbackSpeed >= 0.25 && data.playbackSpeed <= 4.0 &&
+             (!('syncVersion' in data) || (data.syncVersion is int && data.syncVersion >= 0)) &&
              data.lastSyncedByUid is string && data.lastSyncedByUid.size() >= 1 && data.lastSyncedByUid.size() <= 128 &&
              data.e2eeSaltB64 is string && data.e2eeSaltB64.size() >= 1 && data.e2eeSaltB64.size() <= 128 &&
              data.memberUids is list && data.memberUids.size() >= 1 && data.memberUids.size() <= 20 &&
              data.memberUids[0] is string &&
-             (!('mediaSourceType' in data) || data.mediaSourceType in ['DIRECT', 'R2_SHARED']) &&
+             (!('mediaSourceType' in data) || data.mediaSourceType in ['DIRECT', 'R2_SHARED', 'LOCAL_DIRECT_SYNC']) &&
              (!('r2MediaId' in data) || (data.r2MediaId is string && data.r2MediaId.size() <= 64 && data.r2MediaId.matches('^[a-zA-Z0-9_\\-]*$'))) &&
              (!('r2Status' in data) || data.r2Status in ['NONE', 'UPLOADING', 'READY', 'FAILED', 'DELETED']) &&
              (!('r2FileName' in data) || (data.r2FileName is string && data.r2FileName.size() <= 255)) &&
              (!('r2MimeType' in data) || (data.r2MimeType is string && data.r2MimeType.size() <= 80)) &&
              (!('r2FileSizeBytes' in data) || (data.r2FileSizeBytes is int && data.r2FileSizeBytes >= 0 && data.r2FileSizeBytes <= 21474836480)) &&
              (!('r2ExpiresAtMs' in data) || (data.r2ExpiresAtMs is int && data.r2ExpiresAtMs >= 0)) &&
+             (!('directMediaFingerprint' in data) || (data.directMediaFingerprint is string && data.directMediaFingerprint.size() <= 128 && data.directMediaFingerprint.matches('^[a-zA-Z0-9:_\\-]*$'))) &&
+             (!('directMediaSizeBytes' in data) || (data.directMediaSizeBytes is int && data.directMediaSizeBytes >= 0 && data.directMediaSizeBytes <= 1099511627776)) &&
+             (!('directMediaDurationMs' in data) || (data.directMediaDurationMs is int && data.directMediaDurationMs >= 0 && data.directMediaDurationMs <= 86400000)) &&
+             (!('directMediaFormat' in data) || (data.directMediaFormat is string && data.directMediaFormat.size() <= 24)) &&
+             (!('directMediaLabel' in data) || (data.directMediaLabel is string && data.directMediaLabel.size() <= 255)) &&
+             isValidTimestamp(data.createdAt) &&
+             isValidTimestamp(data.updatedAt);
+    }
+
+    function canSignedInUpdateRoom(d, e) {
+      let uid = request.auth.uid;
+      let changed = d.diff(e).affectedKeys();
+      let sameHost = d.hostUid == e.hostUid;
+      let isMember = uid in e.memberUids;
+      let isHost = uid == e.hostUid;
+      return (
+        // Action 1: Signed-in user joins active room via room code
+        (sameHost && !isMember && uid in d.memberUids && d.memberUids.hasAll(e.memberUids) &&
+          d.memberUids.size() == e.memberUids.size() + 1 && changed.hasOnly(['memberUids', 'updatedAt'])) ||
+        // Action 2: Non-host member leaves room
+        (sameHost && isMember && !isHost && !(uid in d.memberUids) && e.memberUids.hasAll(d.memberUids) &&
+          d.memberUids.size() == e.memberUids.size() - 1 && changed.hasOnly(['memberUids', 'updatedAt'])) ||
+        // Action 3a: Member syncs playback state or direct media in active room
+        (sameHost && isMember && d.lastSyncedByUid == uid && d.status == 'ACTIVE' &&
+          changed.hasOnly(['playing', 'positionMs', 'playbackSpeed', 'syncVersion', 'mediaUrl', 'mediaTitle', 'coverUrl', 'lastSyncedByUid', 'updatedAt'])) ||
+        // Action 3b: Host binds, updates, or clears R2 or Direct Playback local media for the room
+        (sameHost && isHost && d.lastSyncedByUid == uid && d.status == 'ACTIVE' &&
+          changed.hasOnly(['mediaSourceType', 'r2MediaId', 'r2Status', 'r2FileName', 'r2MimeType', 'r2FileSizeBytes', 'r2ExpiresAtMs', 'directMediaFingerprint', 'directMediaSizeBytes', 'directMediaDurationMs', 'directMediaFormat', 'directMediaLabel', 'mediaUrl', 'mediaTitle', 'coverUrl', 'playing', 'positionMs', 'playbackSpeed', 'syncVersion', 'lastSyncedByUid', 'updatedAt'])) ||
+        // Action 4: Host ends room (terminal lock; optionally marks R2 media DELETED)
+        (sameHost && isHost && d.status == 'ENDED' && d.playing == false &&
+          (!('r2Status' in d) || d.r2Status in ['NONE', 'DELETED', 'FAILED']) &&
+          changed.hasOnly(['status', 'playing', 'r2Status', 'updatedAt'])) ||
+        // Action 5: Host transfers room ownership to another signed-in room member
+        (isHost && !sameHost && d.hostUid in e.memberUids && !isValidGuestId(d.hostUid) &&
+          d.status == 'ACTIVE' && changed.hasOnly(['hostUid', 'hostName', 'updatedAt']))
+      );
+    }
+
+    function canGuestUpdateRoom(d, e) {
+      let changed = d.diff(e).affectedKeys();
+      let newGuest = d.memberUids[d.memberUids.size() - 1];
+      return d.hostUid == e.hostUid && (
+        // Action 1g: Guest viewer joins active room by display name (adds 1 valid guest_... ID)
+        (d.memberUids.hasAll(e.memberUids) && d.memberUids.size() == e.memberUids.size() + 1 &&
+          isValidGuestId(newGuest) && !(newGuest in e.memberUids) &&
+          changed.hasOnly(['memberUids', 'updatedAt'])) ||
+        // Action 3g: Joined guest syncs playback position/pause state only
+        (isValidGuestId(d.lastSyncedByUid) && d.lastSyncedByUid in e.memberUids &&
+          d.status == 'ACTIVE' &&
+          changed.hasOnly(['playing', 'positionMs', 'playbackSpeed', 'syncVersion', 'lastSyncedByUid', 'updatedAt']))
+      );
+    }
+
+    function isValidRoomParticipant(data, participantUid) {
+      return data.keys().hasAll([
+               'userId', 'displayName', 'isHost', 'fileFingerprint', 'fileSizeBytes',
+               'fileDurationMs', 'fileLabel', 'matchStatus', 'syncStatus', 'driftMs',
+               'memberUids', 'createdAt', 'updatedAt'
+             ]) &&
+             data.keys().hasOnly([
+               'userId', 'displayName', 'isHost', 'fileFingerprint', 'fileSizeBytes',
+               'fileDurationMs', 'fileLabel', 'matchStatus', 'syncStatus', 'driftMs',
+               'memberUids', 'createdAt', 'updatedAt'
+             ]) &&
+             data.userId is string && data.userId == participantUid &&
+             data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 80 &&
+             data.isHost is bool &&
+             data.fileFingerprint is string && data.fileFingerprint.size() <= 128 && data.fileFingerprint.matches('^[a-zA-Z0-9:_\\-]*$') &&
+             data.fileSizeBytes is int && data.fileSizeBytes >= 0 && data.fileSizeBytes <= 1099511627776 &&
+             data.fileDurationMs is int && data.fileDurationMs >= 0 && data.fileDurationMs <= 86400000 &&
+             data.fileLabel is string && data.fileLabel.size() <= 255 &&
+             data.matchStatus in ['NONE', 'CHECKING', 'READY', 'MISMATCH'] &&
+             data.syncStatus in ['IDLE', 'WAITING_FOR_MEDIA', 'IN_SYNC', 'CATCHING_UP', 'SEEKING', 'PAUSED', 'RECONNECTING'] &&
+             data.driftMs is int && data.driftMs >= -86400000 && data.driftMs <= 86400000 &&
+             data.memberUids is list && data.memberUids.size() >= 1 && data.memberUids.size() <= 20 &&
+             participantUid in data.memberUids &&
              isValidTimestamp(data.createdAt) &&
              isValidTimestamp(data.updatedAt);
     }
@@ -297,86 +376,50 @@ service cloud.firestore {
       allow update: if isValidId(roomId) &&
                        isValidWatchRoom(incoming()) &&
                        existing().status != 'ENDED' &&
-                       incoming().hostUid == existing().hostUid &&
                        incoming().roomCode == existing().roomCode &&
                        incoming().e2eeSaltB64 == existing().e2eeSaltB64 &&
                        incoming().createdAt == existing().createdAt && (
-                         (
-                           isSignedIn() && (
-                             // Action 1: Signed-in user joins active room via room code
-                             (
-                               !(request.auth.uid in existing().memberUids) &&
-                               request.auth.uid in incoming().memberUids &&
-                               incoming().memberUids.hasAll(existing().memberUids) &&
-                               incoming().memberUids.size() == existing().memberUids.size() + 1 &&
-                               incoming().diff(existing()).affectedKeys().hasOnly(['memberUids', 'updatedAt'])
-                             ) ||
-                             // Action 2: Non-host member leaves room
-                             (
-                               request.auth.uid in existing().memberUids &&
-                               request.auth.uid != existing().hostUid &&
-                               !(request.auth.uid in incoming().memberUids) &&
-                               existing().memberUids.hasAll(incoming().memberUids) &&
-                               incoming().memberUids.size() == existing().memberUids.size() - 1 &&
-                               incoming().diff(existing()).affectedKeys().hasOnly(['memberUids', 'updatedAt'])
-                             ) ||
-                             // Action 3a: Member syncs playback state or direct media in active room
-                             (
-                               request.auth.uid in existing().memberUids &&
-                               incoming().lastSyncedByUid == request.auth.uid &&
-                               incoming().status == 'ACTIVE' &&
-                               incoming().diff(existing()).affectedKeys().hasOnly([
-                                 'playing', 'positionMs', 'playbackSpeed', 'mediaUrl',
-                                 'mediaTitle', 'coverUrl', 'lastSyncedByUid', 'updatedAt'
-                               ])
-                             ) ||
-                             // Action 3b: Host binds, updates, or clears R2 shared media for the room
-                             (
-                               request.auth.uid == existing().hostUid &&
-                               incoming().lastSyncedByUid == request.auth.uid &&
-                               incoming().status == 'ACTIVE' &&
-                               incoming().diff(existing()).affectedKeys().hasOnly([
-                                 'mediaSourceType', 'r2MediaId', 'r2Status', 'r2FileName',
-                                 'r2MimeType', 'r2FileSizeBytes', 'r2ExpiresAtMs',
-                                 'mediaUrl', 'mediaTitle', 'coverUrl',
-                                 'playing', 'positionMs', 'playbackSpeed',
-                                 'lastSyncedByUid', 'updatedAt'
-                               ])
-                             ) ||
-                             // Action 4: Host ends room (terminal lock; optionally marks R2 media DELETED)
-                             (
-                               request.auth.uid == existing().hostUid &&
-                               incoming().status == 'ENDED' &&
-                               incoming().playing == false &&
-                               (!('r2Status' in incoming()) || incoming().r2Status in ['NONE', 'DELETED', 'FAILED']) &&
-                               incoming().diff(existing()).affectedKeys().hasOnly(['status', 'playing', 'r2Status', 'updatedAt'])
-                             )
-                           )
-                         ) ||
-                         (
-                           request.auth == null && (
-                             // Action 1g: Guest viewer joins active room by display name (adds 1 valid guest_... ID)
-                             (
-                               incoming().memberUids.hasAll(existing().memberUids) &&
-                               incoming().memberUids.size() == existing().memberUids.size() + 1 &&
-                               isValidGuestId(incoming().memberUids[incoming().memberUids.size() - 1]) &&
-                               !(incoming().memberUids[incoming().memberUids.size() - 1] in existing().memberUids) &&
-                               incoming().diff(existing()).affectedKeys().hasOnly(['memberUids', 'updatedAt'])
-                             ) ||
-                             // Action 3g: Joined guest syncs playback position/pause state only (cannot replace mediaUrl or R2 fields)
-                             (
-                               isValidGuestId(incoming().lastSyncedByUid) &&
-                               incoming().lastSyncedByUid in existing().memberUids &&
-                               incoming().status == 'ACTIVE' &&
-                               incoming().diff(existing()).affectedKeys().hasOnly([
-                                 'playing', 'positionMs', 'playbackSpeed', 'lastSyncedByUid', 'updatedAt'
-                               ])
-                             )
-                           )
-                         )
+                         (isSignedIn() && canSignedInUpdateRoom(incoming(), existing())) ||
+                         (request.auth == null && canGuestUpdateRoom(incoming(), existing()))
                        );
 
       allow delete: if isSignedIn() && isValidId(roomId) && existing().hostUid == request.auth.uid;
+
+      // Direct Playback Readiness & Live Participant Presence
+      match /participants/{participantUid} {
+        allow get: if isValidId(roomId) && isValidId(participantUid) && (
+                     (isSignedIn() && request.auth.uid in existing().memberUids) ||
+                     (request.auth == null && exists(/databases/$(database)/documents/rooms/$(roomId)) &&
+                      get(/databases/$(database)/documents/rooms/$(roomId)).data.status == 'ACTIVE')
+                   );
+        allow list: if (isSignedIn() && request.auth.uid in resource.data.memberUids) ||
+                       (request.auth == null && resource.data.memberUids.size() >= 1 &&
+                        exists(/databases/$(database)/documents/rooms/$(roomId)) &&
+                        get(/databases/$(database)/documents/rooms/$(roomId)).data.status == 'ACTIVE');
+
+        allow create: if (isOwner(participantUid) || (request.auth == null && isValidGuestId(participantUid))) &&
+                         isValidId(roomId) &&
+                         isValidId(participantUid) &&
+                         isValidRoomParticipant(incoming(), participantUid) &&
+                         exists(/databases/$(database)/documents/rooms/$(roomId)) &&
+                         get(/databases/$(database)/documents/rooms/$(roomId)).data.status == 'ACTIVE' &&
+                         participantUid in get(/databases/$(database)/documents/rooms/$(roomId)).data.memberUids;
+
+        allow update: if (isOwner(participantUid) || (request.auth == null && isValidGuestId(participantUid))) &&
+                         isValidId(roomId) &&
+                         isValidId(participantUid) &&
+                         isValidRoomParticipant(incoming(), participantUid) &&
+                         incoming().userId == existing().userId &&
+                         incoming().createdAt == existing().createdAt &&
+                         incoming().diff(existing()).affectedKeys().hasOnly([
+                           'displayName', 'isHost', 'fileFingerprint', 'fileSizeBytes',
+                           'fileDurationMs', 'fileLabel', 'matchStatus', 'syncStatus',
+                           'driftMs', 'memberUids', 'updatedAt'
+                         ]);
+
+        allow delete: if (isOwner(participantUid) || (request.auth == null && isValidGuestId(participantUid))) &&
+                         isValidId(roomId) && isValidId(participantUid);
+      }
 
       // E2EE Chat Messages (Denormalized memberUids for O(1) list rules)
       match /messages/{messageId} {

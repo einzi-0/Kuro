@@ -96,13 +96,14 @@
         "playing": { "type": "boolean", "description": "Whether synchronized playback is currently running." },
         "positionMs": { "type": "integer", "description": "Reference playback position in milliseconds." },
         "playbackSpeed": { "type": "number", "description": "Playback speed multiplier." },
+        "syncVersion": { "type": "integer", "description": "Monotonically increasing sync pulse version counter." },
         "lastSyncedByUid": { "type": "string", "description": "UID of member who emitted the latest sync pulse." },
         "e2eeSaltB64": { "type": "string", "description": "Base64 salt for room E2EE key derivation." },
         "memberUids": { "type": "array", "description": "Bounded list of current room participant UIDs (max 20)." },
         "mediaSourceType": {
           "type": "string",
-          "enum": ["DIRECT", "R2_SHARED"],
-          "description": "Optional media delivery mode: DIRECT URL or R2_SHARED presigned watch-party media."
+          "enum": ["DIRECT", "R2_SHARED", "LOCAL_DIRECT_SYNC"],
+          "description": "Media delivery mode: DIRECT URL, R2_SHARED presigned media, or LOCAL_DIRECT_SYNC matched local files."
         },
         "r2MediaId": { "type": "string", "description": "Opaque Worker-generated media UUID for R2_SHARED sessions." },
         "r2Status": {
@@ -114,10 +115,44 @@
         "r2MimeType": { "type": "string", "description": "Verified media MIME type." },
         "r2FileSizeBytes": { "type": "integer", "description": "Verified uploaded file size in bytes." },
         "r2ExpiresAtMs": { "type": "integer", "description": "Epoch milliseconds when temporary R2 retention expires." },
+        "directMediaFingerprint": { "type": "string", "description": "Sampled SHA-256 content fingerprint of host's local video for Direct Playback Sync." },
+        "directMediaSizeBytes": { "type": "integer", "description": "Exact byte size of host's local video for Direct Playback Sync." },
+        "directMediaDurationMs": { "type": "integer", "description": "Duration in ms of host's local video for Direct Playback Sync." },
+        "directMediaFormat": { "type": "string", "description": "Container format label (e.g. MKV, MP4)." },
+        "directMediaLabel": { "type": "string", "description": "Human-friendly filename label of host's local video." },
         "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp written with FieldValue.serverTimestamp()." },
         "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp written with FieldValue.serverTimestamp()." }
       },
       "required": ["hostUid", "hostName", "roomCode", "title", "mode", "status", "mediaUrl", "mediaTitle", "coverUrl", "playing", "positionMs", "playbackSpeed", "lastSyncedByUid", "e2eeSaltB64", "memberUids", "createdAt", "updatedAt"]
+    },
+    "RoomParticipant": {
+      "title": "RoomParticipant",
+      "description": "Watch Party participant presence, Direct Playback file match readiness, and live sync health.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "description": "Participant UID or guest_<id>." },
+        "displayName": { "type": "string", "description": "Display name shown in the room readiness list." },
+        "isHost": { "type": "boolean", "description": "Whether this participant is the current room host." },
+        "fileFingerprint": { "type": "string", "description": "Content fingerprint of the participant's selected local video." },
+        "fileSizeBytes": { "type": "integer", "description": "Byte size of the participant's selected local video." },
+        "fileDurationMs": { "type": "integer", "description": "Duration in ms of the participant's selected local video." },
+        "fileLabel": { "type": "string", "description": "Filename label of the participant's selected local video." },
+        "matchStatus": {
+          "type": "string",
+          "enum": ["NONE", "CHECKING", "READY", "MISMATCH"],
+          "description": "Local file match readiness against the host's Direct Playback fingerprint."
+        },
+        "syncStatus": {
+          "type": "string",
+          "enum": ["IDLE", "WAITING_FOR_MEDIA", "IN_SYNC", "CATCHING_UP", "SEEKING", "PAUSED", "RECONNECTING"],
+          "description": "Current playback synchronization state."
+        },
+        "driftMs": { "type": "integer", "description": "Latest measured playback drift in milliseconds." },
+        "memberUids": { "type": "array", "description": "Denormalized room member UIDs for O(1) list rule evaluation." },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp written with FieldValue.serverTimestamp()." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp written with FieldValue.serverTimestamp()." }
+      },
+      "required": ["userId", "displayName", "isHost", "fileFingerprint", "fileSizeBytes", "fileDurationMs", "fileLabel", "matchStatus", "syncStatus", "driftMs", "memberUids", "createdAt", "updatedAt"]
     },
     "EncryptedChatMessage": {
       "title": "EncryptedChatMessage",
@@ -168,6 +203,10 @@
     "/rooms/{roomId}": {
       "schema": { "$ref": "#/entities/WatchRoom" },
       "description": "Real-time synchronized Watch Parties and Collaborative Listening Rooms."
+    },
+    "/rooms/{roomId}/participants/{participantUid}": {
+      "schema": { "$ref": "#/entities/RoomParticipant" },
+      "description": "Per-participant Direct Playback local file match readiness and live sync status."
     },
     "/rooms/{roomId}/messages/{messageId}": {
       "schema": { "$ref": "#/entities/EncryptedChatMessage" },

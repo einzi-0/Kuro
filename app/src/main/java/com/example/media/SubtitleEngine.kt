@@ -64,7 +64,36 @@ object SubtitleEngine {
     ): List<SubtitleCue> {
         if (track == null || track.cues.isEmpty()) return emptyList()
         val adjustedMs = positionMs + syncOffsetMs
-        return track.cues.filter { adjustedMs in it.startMs..it.endMs }
+        return track.cues
+            .filter { adjustedMs in it.startMs..it.endMs }
+            .distinctBy { it.text.trim() }
+    }
+
+    /**
+     * Single-source-of-truth subtitle selector to guarantee zero duplicate subtitle rendering:
+     * - Returns empty when subtitles are disabled.
+     * - When an external ASS/SRT/VTT track is loaded, renders ONLY the external track (suppressing embedded cues).
+     * - Otherwise renders deduplicated embedded Media3 cues.
+     */
+    fun resolveVisibleCues(
+        subtitlesEnabled: Boolean,
+        externalTrack: LoadedSubtitleTrack?,
+        embeddedText: String,
+        positionMs: Long,
+        syncOffsetMs: Long
+    ): List<SubtitleCue> {
+        if (!subtitlesEnabled) return emptyList()
+        if (externalTrack != null) {
+            return activeCuesAt(externalTrack, positionMs, syncOffsetMs)
+        }
+        val cleanedLines = embeddedText
+            .replace("\r\n", "\n")
+            .lines()
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+            .distinct()
+        if (cleanedLines.isEmpty()) return emptyList()
+        return listOf(SubtitleCue(startMs = 0L, endMs = 1L, text = cleanedLines.joinToString("\n")))
     }
 
     /**
