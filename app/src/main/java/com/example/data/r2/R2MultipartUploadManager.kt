@@ -112,6 +112,7 @@ class R2MultipartUploadManager(
                     mimeType = cp.mimeType,
                     totalBytes = cp.fileSizeBytes,
                     uploadedBytes = doneBytes,
+                    confirmedBytes = doneBytes,
                     completedParts = done.size,
                     totalParts = cp.totalParts,
                     expiresAtMs = cp.expiresAtMs,
@@ -305,6 +306,7 @@ class R2MultipartUploadManager(
                     mimeType = checkpoint.mimeType,
                     totalBytes = checkpoint.fileSizeBytes,
                     uploadedBytes = alreadyBytes,
+                    confirmedBytes = alreadyBytes,
                     completedParts = completedParts.size,
                     totalParts = checkpoint.totalParts,
                     expiresAtMs = checkpoint.expiresAtMs,
@@ -399,14 +401,22 @@ class R2MultipartUploadManager(
                 val now = System.currentTimeMillis()
                 if (!force && now - lastUiEmitMs < 200L) return
                 lastUiEmitMs = now
+                val confirmed = completedBytesAtomic.get()
                 val inFlight = inFlightBytesMap.values.sum()
-                val totalUploaded = (completedBytesAtomic.get() + inFlight).coerceAtMost(checkpoint.fileSizeBytes)
+                // Never report 100% until R2 actually confirms all parts with HTTP 200 + ETag.
+                val maxUnconfirmedCap = if (completedParts.size < checkpoint.totalParts) {
+                    ((checkpoint.fileSizeBytes * 95L) / 100L).coerceAtLeast(confirmed)
+                } else {
+                    checkpoint.fileSizeBytes
+                }
+                val visualUploaded = (confirmed + inFlight).coerceAtMost(maxUnconfirmedCap)
                 val elapsedSec = ((now - uploadStartMs).coerceAtLeast(250L)) / 1000.0
-                val deltaBytes = (totalUploaded - initialBytesAtStart).coerceAtLeast(0L)
+                val deltaBytes = (visualUploaded - initialBytesAtStart).coerceAtLeast(0L)
                 val speed = (deltaBytes / elapsedSec).toLong()
                 _state.value = _state.value.copy(
                     phase = R2UploadPhase.UPLOADING,
-                    uploadedBytes = totalUploaded,
+                    uploadedBytes = visualUploaded,
+                    confirmedBytes = confirmed,
                     completedParts = completedParts.size,
                     bytesPerSecond = speed
                 )
@@ -452,16 +462,24 @@ class R2MultipartUploadManager(
                     async(Dispatchers.IO) {
                         semaphore.withPermit {
                             val slice = computePartSlice(partNo, checkpoint.partSizeBytes, checkpoint.fileSizeBytes)
-                            val eTag = uploadPartWithRetry(
-                                contentUri = checkpoint.contentUri,
-                                slice = slice,
-                                mimeType = checkpoint.mimeType,
-                                getSignedUrl = { force -> obtainSignedUrl(partNo, force) },
-                                onProgress = { bytesForThisPart ->
-                                    inFlightBytesMap[partNo] = bytesForThisPart
-                                    emitProgress(force = false)
-                                }
-                            )
+                            val eTag = try {
+                                uploadPartWithRetry(
+                                    contentUri = checkpoint.contentUri,
+                                    slice = slice,
+                                    mimeType = checkpoint.mimeType,
+                                    getSignedUrl = { force -> obtainSignedUrl(partNo, force) },
+                                    onProgress = { bytesForThisPart ->
+                                        // Cap in-flight slice bytes at 95% until R2 returns HTTP 200 + ETag
+                                        val capped = ((slice.lengthBytes * 95L) / 100L).coerceAtLeast(0L)
+                                        inFlightBytesMap[partNo] = bytesForThisPart.coerceAtMost(capped)
+                                        emitProgress(force = false)
+                                    }
+                                )
+                            } catch (e: Exception) {
+                                inFlightBytesMap.remove(partNo)
+                                emitProgress(force = true)
+                                throw e
+                            }
                             inFlightBytesMap.remove(partNo)
                             completedBytesAtomic.addAndGet(slice.lengthBytes)
                             checkpointMutex.withLock {
@@ -484,6 +502,7 @@ class R2MultipartUploadManager(
             _state.value = _state.value.copy(
                 phase = R2UploadPhase.COMPLETING,
                 uploadedBytes = checkpoint.fileSizeBytes,
+                confirmedBytes = checkpoint.fileSizeBytes,
                 completedParts = checkpoint.totalParts,
                 bytesPerSecond = 0L
             )
@@ -512,9 +531,11 @@ class R2MultipartUploadManager(
                 mimeType = completedResp.mimeType,
                 totalBytes = completedResp.fileSizeBytes,
                 uploadedBytes = completedResp.fileSizeBytes,
+                confirmedBytes = completedResp.fileSizeBytes,
                 completedParts = checkpoint.totalParts,
                 expiresAtMs = completedResp.expiresAtMs,
                 resumable = false,
+                errorCode = null,
                 errorMessage = null
             )
             onCompleted(completedResp)
@@ -529,15 +550,28 @@ class R2MultipartUploadManager(
             }
             throw e
         } catch (e: Exception) {
+            val httpErr = e as? R2PartPutHttpException
+            val nonRecoverable = httpErr?.isNonRecoverable() == true
             val existing = checkpointDao.getForRoom(roomCode)
-            if (existing != null) {
+
+            if (nonRecoverable && existing != null) {
+                // Abort orphaned multipart session on Cloudflare R2 and clear local checkpoint
+                runCatching {
+                    if (workerBaseUrl.isNotBlank()) {
+                        workerApi.abortUpload(workerBaseUrl, roomCode, existing.mediaId, existing.uploadId)
+                    }
+                }
+                checkpointDao.deleteForRoom(roomCode)
+            } else if (existing != null) {
                 checkpointDao.upsert(existing.copy(status = "FAILED", updatedAtMs = System.currentTimeMillis()))
             }
+
             _state.value = _state.value.copy(
                 phase = R2UploadPhase.FAILED,
                 bytesPerSecond = 0L,
-                errorMessage = e.localizedMessage ?: "R2 upload failed",
-                resumable = existing != null
+                errorCode = httpErr?.r2ErrorCode,
+                errorMessage = formatSafeUserError(e),
+                resumable = !nonRecoverable && existing != null
             )
             onFailed(e)
             Result.failure(e)
@@ -553,6 +587,7 @@ class R2MultipartUploadManager(
     ): String {
         var attempt = 0
         var forceResign = false
+        var hasResignedOnce = false
         var lastError: Exception? = null
 
         while (attempt < MAX_PART_RETRIES) {
@@ -573,9 +608,17 @@ class R2MultipartUploadManager(
                 throw e
             } catch (e: R2PartPutHttpException) {
                 lastError = e
+                safeLogWarning(
+                    "R2 PUT part ${slice.partNumber} attempt $attempt failed: HTTP ${e.statusCode} code=${e.r2ErrorCode ?: "unknown"}"
+                )
                 when {
-                    e.statusCode == 403 && attempt < MAX_PART_RETRIES -> {
-                        // Presigned PUT URL likely expired during a slow/paused transfer: re-sign and retry
+                    e.isNonRecoverable() -> {
+                        // Do NOT retry SignatureDoesNotMatch, AccessDenied, InvalidAccessKeyId, NoSuchUpload, etc.
+                        throw e
+                    }
+                    e.isLikelyExpiredUrl() && !hasResignedOnce && attempt < MAX_PART_RETRIES -> {
+                        // Re-sign at most once if the presigned URL actually expired during transfer
+                        hasResignedOnce = true
                         forceResign = true
                         delay(400L)
                     }
@@ -587,6 +630,7 @@ class R2MultipartUploadManager(
                 }
             } catch (e: IOException) {
                 lastError = e
+                safeLogWarning("R2 PUT part ${slice.partNumber} attempt $attempt I/O failure: ${e.javaClass.simpleName}")
                 if (attempt >= MAX_PART_RETRIES) throw e
                 val backoffMs = (1_000L shl (attempt - 1)).coerceAtMost(16_000L)
                 delay(backoffMs)
@@ -609,7 +653,9 @@ class R2MultipartUploadManager(
             uri = uri,
             offsetBytes = slice.offsetBytes,
             lengthBytes = slice.lengthBytes,
-            mediaType = mimeType.toMediaTypeOrNull(),
+            // Final object Content-Type is already set during Worker createMultipartUpload;
+            // omitting Content-Type on part PUT prevents unexpected OkHttp header/charset quirks.
+            mediaType = null,
             onBytesDelta = onBytesDelta
         )
 
@@ -621,9 +667,19 @@ class R2MultipartUploadManager(
 
         directPutClient.newCall(request).execute().use { resp ->
             if (!resp.isSuccessful) {
+                val rawBody = runCatching { resp.body?.string()?.take(2048) }.getOrNull()
+                val (r2Code, r2Message) = parseR2XmlError(rawBody)
+                val detail = buildString {
+                    append("Direct R2 PUT failed for part ${slice.partNumber} (HTTP ${resp.code}")
+                    if (!r2Code.isNullOrBlank()) append(" $r2Code")
+                    append(")")
+                    if (!r2Message.isNullOrBlank()) append(": $r2Message")
+                }
                 throw R2PartPutHttpException(
-                    resp.code,
-                    "Direct R2 PUT failed for part ${slice.partNumber} (HTTP ${resp.code})"
+                    statusCode = resp.code,
+                    r2ErrorCode = r2Code,
+                    r2ErrorMessage = r2Message,
+                    message = detail
                 )
             }
             val rawETag = resp.header("ETag") ?: resp.header("etag")
@@ -708,11 +764,95 @@ class R2MultipartUploadManager(
         }
     }
 
-    class R2PartPutHttpException(val statusCode: Int, message: String) : IOException(message)
+    class R2PartPutHttpException(
+        val statusCode: Int,
+        val r2ErrorCode: String? = null,
+        val r2ErrorMessage: String? = null,
+        message: String
+    ) : IOException(message) {
+
+        fun isLikelyExpiredUrl(): Boolean {
+            if (statusCode != 403) return false
+            val code = r2ErrorCode?.trim().orEmpty()
+            val msg = r2ErrorMessage?.lowercase().orEmpty()
+            if (code.equals("ExpiredRequest", ignoreCase = true) ||
+                code.equals("RequestTimeTooSkewed", ignoreCase = true)
+            ) {
+                return true
+            }
+            if (code.equals("AccessDenied", ignoreCase = true) && msg.contains("expired")) {
+                return true
+            }
+            // If R2 returned a bare 403 with no XML error code, allow a single re-sign attempt
+            return code.isEmpty()
+        }
+
+        fun isNonRecoverable(): Boolean {
+            val code = r2ErrorCode?.trim().orEmpty()
+            if (code in NON_RECOVERABLE_R2_CODES) {
+                if (code.equals("AccessDenied", ignoreCase = true) &&
+                    r2ErrorMessage?.lowercase()?.contains("expired") == true
+                ) {
+                    return false
+                }
+                return true
+            }
+            return statusCode in 400..499 &&
+                statusCode != 408 &&
+                statusCode != 429 &&
+                !isLikelyExpiredUrl()
+        }
+    }
 
     companion object {
+        private const val TAG = "KuroR2Upload"
         private const val STREAM_BUFFER_BYTES = 64 * 1024 // 64 KiB streaming read buffer
         private const val MAX_PART_RETRIES = 5
+
+        private val NON_RECOVERABLE_R2_CODES = setOf(
+            "SignatureDoesNotMatch",
+            "InvalidAccessKeyId",
+            "AccessDenied",
+            "NoSuchBucket",
+            "NoSuchUpload",
+            "InvalidPart",
+            "InvalidPartOrder",
+            "EntityTooSmall",
+            "EntityTooLarge",
+            "MalformedXML",
+            "InvalidArgument",
+            "AuthorizationHeaderMalformed"
+        )
+
+        private val XML_CODE_REGEX = Regex("<Code>\\s*([^<]+?)\\s*</Code>", RegexOption.IGNORE_CASE)
+        private val XML_MESSAGE_REGEX = Regex("<Message>\\s*([^<]+?)\\s*</Message>", RegexOption.IGNORE_CASE)
+
+        /**
+         * Safely extracts `<Code>` and `<Message>` from an S3/R2 XML error payload without exposing URLs or secrets.
+         */
+        fun parseR2XmlError(xmlBody: String?): Pair<String?, String?> {
+            if (xmlBody.isNullOrBlank()) return null to null
+            val code = XML_CODE_REGEX.find(xmlBody)?.groupValues?.getOrNull(1)?.trim()
+            val message = XML_MESSAGE_REGEX.find(xmlBody)?.groupValues?.getOrNull(1)?.trim()?.take(220)
+            return code to message
+        }
+
+        private fun formatSafeUserError(error: Throwable): String {
+            val httpErr = error as? R2PartPutHttpException ?: return error.localizedMessage ?: "R2 upload failed"
+            return when (httpErr.r2ErrorCode) {
+                "SignatureDoesNotMatch" ->
+                    "R2 rejected the upload signature (SignatureDoesNotMatch). Redeploy the updated Cloudflare Worker and verify R2 API secrets."
+                "InvalidAccessKeyId", "AccessDenied" ->
+                    "R2 access denied (${httpErr.r2ErrorCode}). Check your Worker R2 Access Key permissions (Object Read & Write)."
+                "NoSuchUpload" ->
+                    "Upload session expired on R2 (NoSuchUpload). Start a fresh upload."
+                else -> httpErr.message ?: "Direct R2 upload failed (HTTP ${httpErr.statusCode})."
+            }
+        }
+
+        private fun safeLogWarning(msg: String) {
+            runCatching { android.util.Log.w(TAG, msg) }
+        }
 
         /**
          * Computes exact byte offset and length for 1-based [partNumber].

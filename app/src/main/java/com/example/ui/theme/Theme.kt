@@ -1,6 +1,8 @@
 package com.example.ui.theme
 
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.ColorScheme
+import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Shapes
 import androidx.compose.material3.darkColorScheme
@@ -23,7 +25,7 @@ val KuroShapes = Shapes(
     extraLarge = RoundedCornerShape(32.dp)
 )
 
-fun colorSchemeForPreset(preset: KuroThemePreset) = when (preset) {
+fun colorSchemeForPreset(preset: KuroThemePreset): ColorScheme = when (preset) {
     KuroThemePreset.OBSIDIAN_VIOLET -> darkColorScheme(
         primary = VioletPrimary,
         onPrimary = VioletOnPrimary,
@@ -34,14 +36,26 @@ fun colorSchemeForPreset(preset: KuroThemePreset) = when (preset) {
         secondaryContainer = Color(0xFF10302E),
         onSecondaryContainer = Color(0xFFB8F7EE),
         tertiary = VioletTertiary,
+        onTertiary = Color(0xFF061E3A),
+        tertiaryContainer = Color(0xFF142A48),
+        onTertiaryContainer = Color(0xFFD6E9FF),
         background = ObsidianVoid,
         onBackground = ObsidianTextPrimary,
         surface = ObsidianSurface,
         onSurface = ObsidianTextPrimary,
         surfaceVariant = ObsidianSurfaceElevated,
         onSurfaceVariant = ObsidianTextSecondary,
+        surfaceContainerLowest = ObsidianVoid,
+        surfaceContainerLow = ObsidianSurface,
+        surfaceContainer = ObsidianSurfaceElevated,
+        surfaceContainerHigh = ObsidianSurfaceHigh,
+        surfaceContainerHighest = Color(0xFF282F45),
         outline = ObsidianOutline,
-        error = ObsidianError
+        outlineVariant = ObsidianOutlineVariant,
+        error = ObsidianError,
+        onError = ObsidianOnError,
+        errorContainer = ObsidianErrorContainer,
+        onErrorContainer = ObsidianOnErrorContainer
     )
     KuroThemePreset.CYBER_CYAN -> darkColorScheme(
         primary = CyanPrimary,
@@ -53,14 +67,26 @@ fun colorSchemeForPreset(preset: KuroThemePreset) = when (preset) {
         secondaryContainer = Color(0xFF1F234A),
         onSecondaryContainer = Color(0xFFE0E4FF),
         tertiary = CyanTertiary,
+        onTertiary = Color(0xFF04261B),
+        tertiaryContainer = Color(0xFF0C3326),
+        onTertiaryContainer = Color(0xFFC8FAE7),
         background = ObsidianVoid,
         onBackground = ObsidianTextPrimary,
         surface = ObsidianSurface,
         onSurface = ObsidianTextPrimary,
         surfaceVariant = ObsidianSurfaceElevated,
         onSurfaceVariant = ObsidianTextSecondary,
+        surfaceContainerLowest = ObsidianVoid,
+        surfaceContainerLow = ObsidianSurface,
+        surfaceContainer = ObsidianSurfaceElevated,
+        surfaceContainerHigh = ObsidianSurfaceHigh,
+        surfaceContainerHighest = Color(0xFF282F45),
         outline = ObsidianOutline,
-        error = ObsidianError
+        outlineVariant = ObsidianOutlineVariant,
+        error = ObsidianError,
+        onError = ObsidianOnError,
+        errorContainer = ObsidianErrorContainer,
+        onErrorContainer = ObsidianOnErrorContainer
     )
     KuroThemePreset.SAKURA_ROSE -> darkColorScheme(
         primary = RosePrimary,
@@ -72,14 +98,26 @@ fun colorSchemeForPreset(preset: KuroThemePreset) = when (preset) {
         secondaryContainer = Color(0xFF2D1942),
         onSecondaryContainer = Color(0xFFF0D9FF),
         tertiary = RoseTertiary,
+        onTertiary = Color(0xFF2B1B00),
+        tertiaryContainer = Color(0xFF3D2A07),
+        onTertiaryContainer = Color(0xFFFFEAB0),
         background = ObsidianVoid,
         onBackground = ObsidianTextPrimary,
         surface = ObsidianSurface,
         onSurface = ObsidianTextPrimary,
         surfaceVariant = ObsidianSurfaceElevated,
         onSurfaceVariant = ObsidianTextSecondary,
+        surfaceContainerLowest = ObsidianVoid,
+        surfaceContainerLow = ObsidianSurface,
+        surfaceContainer = ObsidianSurfaceElevated,
+        surfaceContainerHigh = ObsidianSurfaceHigh,
+        surfaceContainerHighest = Color(0xFF282F45),
         outline = ObsidianOutline,
-        error = ObsidianError
+        outlineVariant = ObsidianOutlineVariant,
+        error = ObsidianError,
+        onError = ObsidianOnError,
+        errorContainer = ObsidianErrorContainer,
+        onErrorContainer = ObsidianOnErrorContainer
     )
     KuroThemePreset.EMERALD_PULSE -> darkColorScheme(
         primary = EmeraldPrimary,
@@ -91,14 +129,26 @@ fun colorSchemeForPreset(preset: KuroThemePreset) = when (preset) {
         secondaryContainer = Color(0xFF0E2A3C),
         onSecondaryContainer = Color(0xFFD3F0FF),
         tertiary = EmeraldTertiary,
+        onTertiary = Color(0xFF170B33),
+        tertiaryContainer = Color(0xFF281D45),
+        onTertiaryContainer = Color(0xFFE9DDFF),
         background = ObsidianVoid,
         onBackground = ObsidianTextPrimary,
         surface = ObsidianSurface,
         onSurface = ObsidianTextPrimary,
         surfaceVariant = ObsidianSurfaceElevated,
         onSurfaceVariant = ObsidianTextSecondary,
+        surfaceContainerLowest = ObsidianVoid,
+        surfaceContainerLow = ObsidianSurface,
+        surfaceContainer = ObsidianSurfaceElevated,
+        surfaceContainerHigh = ObsidianSurfaceHigh,
+        surfaceContainerHighest = Color(0xFF282F45),
         outline = ObsidianOutline,
-        error = ObsidianError
+        outlineVariant = ObsidianOutlineVariant,
+        error = ObsidianError,
+        onError = ObsidianOnError,
+        errorContainer = ObsidianErrorContainer,
+        onErrorContainer = ObsidianOnErrorContainer
     )
     KuroThemePreset.AMOLED_MONO -> darkColorScheme(
         primary = MonoPrimary,
@@ -110,14 +160,26 @@ fun colorSchemeForPreset(preset: KuroThemePreset) = when (preset) {
         secondaryContainer = Color(0xFF1B1E26),
         onSecondaryContainer = Color(0xFFE2E8F0),
         tertiary = MonoTertiary,
+        onTertiary = Color(0xFF0F131A),
+        tertiaryContainer = Color(0xFF252932),
+        onTertiaryContainer = Color(0xFFF1F5F9),
         background = Color(0xFF000000),
         onBackground = Color(0xFFF8FAFC),
-        surface = Color(0xFF0A0B0F),
+        surface = Color(0xFF0B0D12),
         onSurface = Color(0xFFF8FAFC),
-        surfaceVariant = Color(0xFF14161D),
-        onSurfaceVariant = Color(0xFF94A3B8),
-        outline = Color(0xFF272B36),
-        error = ObsidianError
+        surfaceVariant = Color(0xFF151822),
+        onSurfaceVariant = Color(0xFFB4C0D4),
+        surfaceContainerLowest = Color(0xFF000000),
+        surfaceContainerLow = Color(0xFF0B0D12),
+        surfaceContainer = Color(0xFF151822),
+        surfaceContainerHigh = Color(0xFF1D2230),
+        surfaceContainerHighest = Color(0xFF272D3D),
+        outline = Color(0xFF33394A),
+        outlineVariant = Color(0xFF222633),
+        error = ObsidianError,
+        onError = ObsidianOnError,
+        errorContainer = ObsidianErrorContainer,
+        onErrorContainer = ObsidianOnErrorContainer
     )
 }
 
@@ -129,16 +191,22 @@ fun KuroTheme(
     audioEnergy: Float = 0.25f,
     content: @Composable () -> Unit
 ) {
+    val scheme = colorSchemeForPreset(preset)
     CompositionLocalProvider(
         LocalLowEndMode provides lowEndMode,
         LocalAudioReactiveEnabled provides audioReactiveEnabled,
         LocalAudioEnergy provides audioEnergy
     ) {
         MaterialTheme(
-            colorScheme = colorSchemeForPreset(preset),
+            colorScheme = scheme,
             typography = KuroTypography,
-            shapes = KuroShapes,
-            content = content
-        )
+            shapes = KuroShapes
+        ) {
+            // Ensure default LocalContentColor is ALWAYS high-contrast light text on dark Obsidian surfaces
+            CompositionLocalProvider(
+                LocalContentColor provides scheme.onBackground,
+                content = content
+            )
+        }
     }
 }

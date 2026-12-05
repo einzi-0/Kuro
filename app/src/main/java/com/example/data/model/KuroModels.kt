@@ -83,13 +83,41 @@ data class SubtitleStyleConfig(
     val syncOffsetMs: Long = 0L
 )
 
-enum class WatchRoomMediaSource {
-    DIRECT,
-    R2_SHARED;
+enum class WatchRoomMediaSource(val label: String) {
+    DIRECT("Direct URL"),
+    R2_SHARED("Cloudflare R2"),
+    LOCAL_DIRECT_SYNC("Direct Playback");
 
     companion object {
         fun fromRaw(raw: String?): WatchRoomMediaSource =
             entries.firstOrNull { it.name == raw } ?: DIRECT
+    }
+}
+
+enum class ParticipantMatchStatus(val label: String) {
+    NONE("No File"),
+    CHECKING("Checking…"),
+    READY("Ready"),
+    MISMATCH("Different File");
+
+    companion object {
+        fun fromRaw(raw: String?): ParticipantMatchStatus =
+            entries.firstOrNull { it.name == raw } ?: NONE
+    }
+}
+
+enum class SyncHealthStatus(val label: String) {
+    IDLE("Standalone"),
+    WAITING_FOR_MEDIA("Select Matching File"),
+    IN_SYNC("In Sync"),
+    CATCHING_UP("Smoothing Sync"),
+    SEEKING("Resyncing"),
+    PAUSED("Paused"),
+    RECONNECTING("Reconnecting");
+
+    companion object {
+        fun fromRaw(raw: String?): SyncHealthStatus =
+            entries.firstOrNull { it.name == raw } ?: IDLE
     }
 }
 
@@ -126,15 +154,28 @@ data class R2UploadUiState(
     val mimeType: String = "",
     val totalBytes: Long = 0L,
     val uploadedBytes: Long = 0L,
+    val confirmedBytes: Long = 0L,
     val completedParts: Int = 0,
     val totalParts: Int = 0,
     val bytesPerSecond: Long = 0L,
     val expiresAtMs: Long = 0L,
+    val errorCode: String? = null,
     val errorMessage: String? = null,
     val resumable: Boolean = false
 ) {
     val progressFraction: Float
-        get() = if (totalBytes > 0L) (uploadedBytes.toFloat() / totalBytes.toFloat()).coerceIn(0f, 1f) else 0f
+        get() {
+            if (totalBytes <= 0L) return 0f
+            val raw = (uploadedBytes.toFloat() / totalBytes.toFloat()).coerceIn(0f, 1f)
+            return if (phase == R2UploadPhase.UPLOADING && totalParts > 0 && completedParts < totalParts) {
+                raw.coerceAtMost(0.95f)
+            } else {
+                raw
+            }
+        }
+
+    val confirmedFraction: Float
+        get() = if (totalBytes > 0L) (confirmedBytes.toFloat() / totalBytes.toFloat()).coerceIn(0f, 1f) else 0f
 
     val isActive: Boolean
         get() = phase == R2UploadPhase.INITIALIZING || phase == R2UploadPhase.UPLOADING || phase == R2UploadPhase.COMPLETING
@@ -223,6 +264,7 @@ data class WatchRoom(
     val playing: Boolean = false,
     val positionMs: Long = 0L,
     val playbackSpeed: Double = 1.0,
+    val syncVersion: Long = 0L,
     val lastSyncedByUid: String = "",
     val e2eeSaltB64: String = "",
     val memberUids: List<String> = emptyList(),
@@ -233,6 +275,30 @@ data class WatchRoom(
     val r2MimeType: String = "",
     val r2FileSizeBytes: Long = 0L,
     val r2ExpiresAtMs: Long = 0L,
+    val directMediaFingerprint: String = "",
+    val directMediaSizeBytes: Long = 0L,
+    val directMediaDurationMs: Long = 0L,
+    val directMediaFormat: String = "",
+    val directMediaLabel: String = "",
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null
+)
+
+@Keep
+@IgnoreExtraProperties
+data class RoomParticipant(
+    @DocumentId val id: String = "",
+    val userId: String = "",
+    val displayName: String = "",
+    val isHost: Boolean = false,
+    val fileFingerprint: String = "",
+    val fileSizeBytes: Long = 0L,
+    val fileDurationMs: Long = 0L,
+    val fileLabel: String = "",
+    val matchStatus: String = ParticipantMatchStatus.NONE.name,
+    val syncStatus: String = SyncHealthStatus.IDLE.name,
+    val driftMs: Long = 0L,
+    val memberUids: List<String> = emptyList(),
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null
 )

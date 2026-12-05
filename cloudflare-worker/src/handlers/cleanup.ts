@@ -18,7 +18,7 @@ export async function runScheduledCleanup(env: Env): Promise<CleanupSummary> {
     prefix: "rooms/",
     limit: MAX_OBJECTS_PER_SWEEP,
     include: ["customMetadata"],
-  });
+  } as R2ListOptions);
 
   const roomStatusCache = new Map<string, string | null>();
   let deleted = 0;

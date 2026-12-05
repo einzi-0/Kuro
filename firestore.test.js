@@ -573,4 +573,170 @@ test("Guest viewer (guest_<id>) can join an ACTIVE room by invite code, sync pla
   );
 });
 
+// --- 7. DIRECT PLAYBACK SYNCHRONISATION & HOST TRANSFER ---
+
+test("Direct Playback Sync: host-only fingerprint binding, participant readiness CRUD, impersonation denial, and safe host transfer", async () => {
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+  const guestDb = testEnv.unauthenticatedContext().firestore();
+  const guestId = "guest_yuki_987654";
+  const created = pastTime(8000);
+  const roomCode = "DIRSYNC";
+
+  // Host creates room
+  await assertSucceeds(
+    aliceDb.collection("rooms").doc(roomCode).set({
+      hostUid: ALICE_UID,
+      hostName: "Alice",
+      roomCode: roomCode,
+      title: "Local Sync Night",
+      mode: "CINEMA",
+      status: "ACTIVE",
+      mediaUrl: "",
+      mediaTitle: "",
+      coverUrl: "",
+      playing: false,
+      positionMs: 0,
+      playbackSpeed: 1.0,
+      syncVersion: 0,
+      lastSyncedByUid: ALICE_UID,
+      e2eeSaltB64: "c2FsdDEyMzQ1Njc4OTAxMg==",
+      memberUids: [ALICE_UID],
+      mediaSourceType: "DIRECT",
+      directMediaFingerprint: "",
+      directMediaSizeBytes: 0,
+      directMediaDurationMs: 0,
+      directMediaFormat: "",
+      directMediaLabel: "",
+      createdAt: created,
+      updatedAt: created,
+    })
+  );
+
+  // Bob and Guest join
+  await assertSucceeds(
+    bobDb.collection("rooms").doc(roomCode).update({
+      memberUids: [ALICE_UID, BOB_UID],
+      updatedAt: pastTime(6000),
+    })
+  );
+  await assertSucceeds(
+    guestDb.collection("rooms").doc(roomCode).update({
+      memberUids: [ALICE_UID, BOB_UID, guestId],
+      updatedAt: pastTime(5500),
+    })
+  );
+
+  // Host binds Direct Playback local file fingerprint
+  await assertSucceeds(
+    aliceDb.collection("rooms").doc(roomCode).update({
+      mediaSourceType: "LOCAL_DIRECT_SYNC",
+      directMediaFingerprint: "kfp1:0123456789abcdef0123456789abcdef",
+      directMediaSizeBytes: 1482000000,
+      directMediaDurationMs: 1442000,
+      directMediaFormat: "MKV",
+      directMediaLabel: "Frieren_Ep01_1080p.mkv",
+      mediaTitle: "Frieren Ep 01",
+      mediaUrl: "",
+      playing: false,
+      positionMs: 0,
+      playbackSpeed: 1.0,
+      syncVersion: 1,
+      lastSyncedByUid: ALICE_UID,
+      updatedAt: pastTime(5000),
+    })
+  );
+
+  // Non-host Bob & Guest CANNOT hijack Direct Playback target fingerprint
+  await assertFails(
+    bobDb.collection("rooms").doc(roomCode).update({
+      directMediaFingerprint: "kfp1:deadbeef",
+      lastSyncedByUid: BOB_UID,
+      updatedAt: pastTime(4500),
+    })
+  );
+  await assertFails(
+    guestDb.collection("rooms").doc(roomCode).update({
+      directMediaFingerprint: "kfp1:deadbeef",
+      lastSyncedByUid: guestId,
+      updatedAt: pastTime(4500),
+    })
+  );
+
+  // Participants (Bob & Guest) publish their own readiness docs
+  const bobPartRef = bobDb.collection("rooms").doc(roomCode).collection("participants").doc(BOB_UID);
+  await assertSucceeds(
+    bobPartRef.set({
+      userId: BOB_UID,
+      displayName: "Bob",
+      isHost: false,
+      fileFingerprint: "kfp1:0123456789abcdef0123456789abcdef",
+      fileSizeBytes: 1482000000,
+      fileDurationMs: 1442100,
+      fileLabel: "Frieren_01_copy.mkv",
+      matchStatus: "READY",
+      syncStatus: "IN_SYNC",
+      driftMs: 42,
+      memberUids: [ALICE_UID, BOB_UID, guestId],
+      createdAt: pastTime(4000),
+      updatedAt: pastTime(4000),
+    })
+  );
+  await assertSucceeds(
+    guestDb.collection("rooms").doc(roomCode).collection("participants").doc(guestId).set({
+      userId: guestId,
+      displayName: "Yuki",
+      isHost: false,
+      fileFingerprint: "",
+      fileSizeBytes: 0,
+      fileDurationMs: 0,
+      fileLabel: "",
+      matchStatus: "NONE",
+      syncStatus: "WAITING_FOR_MEDIA",
+      driftMs: 0,
+      memberUids: [ALICE_UID, BOB_UID, guestId],
+      createdAt: pastTime(3800),
+      updatedAt: pastTime(3800),
+    })
+  );
+
+  // Bob cannot overwrite Alice's participant readiness doc
+  await assertFails(
+    bobDb.collection("rooms").doc(roomCode).collection("participants").doc(ALICE_UID).set({
+      userId: ALICE_UID,
+      displayName: "Spoofed",
+      isHost: true,
+      fileFingerprint: "",
+      fileSizeBytes: 0,
+      fileDurationMs: 0,
+      fileLabel: "",
+      matchStatus: "MISMATCH",
+      syncStatus: "IDLE",
+      driftMs: 0,
+      memberUids: [ALICE_UID, BOB_UID, guestId],
+      createdAt: pastTime(3500),
+      updatedAt: pastTime(3500),
+    })
+  );
+
+  // Host cannot transfer ownership to a guest_ viewer
+  await assertFails(
+    aliceDb.collection("rooms").doc(roomCode).update({
+      hostUid: guestId,
+      hostName: "Yuki",
+      updatedAt: pastTime(3000),
+    })
+  );
+
+  // Host transfers ownership to signed-in member Bob
+  await assertSucceeds(
+    aliceDb.collection("rooms").doc(roomCode).update({
+      hostUid: BOB_UID,
+      hostName: "Bob",
+      updatedAt: pastTime(2500),
+    })
+  );
+});
+
+
 

@@ -75,12 +75,28 @@ function validateFileExtensionAndMime(fileName: string, mimeType: string): strin
   }
 }
 
+function assertR2CredentialsConfigured(env: Env): void {
+  if (
+    !env.R2_ACCOUNT_ID?.trim() ||
+    !env.R2_BUCKET_NAME?.trim() ||
+    !env.R2_ACCESS_KEY_ID?.trim() ||
+    !env.R2_SECRET_ACCESS_KEY?.trim()
+  ) {
+    throw new HttpError(
+      500,
+      "R2_CREDENTIALS_MISSING",
+      "Worker R2 S3 credentials (R2_ACCOUNT_ID, R2_BUCKET_NAME, R2_ACCESS_KEY_ID, R2_SECRET_ACCESS_KEY) are not configured."
+    );
+  }
+}
+
 async function signPartBatch(
   env: Env,
   objectKey: string,
   uploadId: string,
   partNumbers: number[]
 ): Promise<Array<{ partNumber: number; url: string; expiresAtMs: number }>> {
+  assertR2CredentialsConfigured(env);
   const partTtlSec = parseIntEnv(env.PART_URL_TTL_SECONDS, 900);
   const now = new Date();
   const expiresAtMs = now.getTime() + partTtlSec * 1000;
@@ -141,6 +157,7 @@ export async function handleUploadInit(
   const nowMs = Date.now();
   const expiresAtMs = nowMs + retentionHours * 3600 * 1000;
 
+  assertR2CredentialsConfigured(env);
   const mediaId = `m_${crypto.randomUUID().replace(/-/g, "").slice(0, 20)}`;
   const objectKey = buildRoomMediaObjectKey(roomCode, mediaId);
 

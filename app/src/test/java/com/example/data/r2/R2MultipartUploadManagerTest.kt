@@ -145,7 +145,12 @@ class R2MultipartUploadManagerTest {
             checkpointDao = dao,
             customPartUploader = R2PartUploader { _, slice, _, _, onBytesDelta ->
                 if (slice.partNumber == 2 && part2Attempts.incrementAndGet() == 1) {
-                    throw R2MultipartUploadManager.R2PartPutHttpException(403, "Presigned URL expired")
+                    throw R2MultipartUploadManager.R2PartPutHttpException(
+                        statusCode = 403,
+                        r2ErrorCode = "ExpiredRequest",
+                        r2ErrorMessage = "Request has expired",
+                        message = "Presigned URL expired"
+                    )
                 }
                 onBytesDelta(slice.lengthBytes)
                 "etag_part_${slice.partNumber}"
@@ -171,12 +176,97 @@ class R2MultipartUploadManagerTest {
         assertTrue(result.isSuccess)
         assertEquals("m_test123456", completedMediaId)
         assertEquals(R2UploadPhase.COMPLETED, manager.state.value.phase)
+        assertEquals(fileSize, manager.state.value.confirmedBytes)
         assertNull(dao.getForRoom("KURO99")) // Checkpoint cleaned after completion
-        assertEquals(2, part2Attempts.get()) // Part 2 failed with 403 once, re-signed, and succeeded on retry
+        assertEquals(2, part2Attempts.get()) // Part 2 failed with 403 ExpiredRequest once, re-signed, and succeeded on retry
         assertTrue(gateway.signPartsCalls.get() >= 1) // Batched re-sign for part 2 + part 3
         val completedParts = gateway.lastCompletedRequest!!.parts
         assertEquals(listOf(1, 2, 3), completedParts.map { it.partNumber })
         assertEquals(listOf("etag_part_1", "etag_part_2", "etag_part_3"), completedParts.map { it.eTag })
+    }
+
+    @Test
+    fun parseR2XmlError_extractsCodeAndMessageSafely() {
+        val xml = """
+            <?xml version="1.0" encoding="UTF-8"?>
+            <Error>
+              <Code>SignatureDoesNotMatch</Code>
+              <Message>The request signature we calculated does not match the signature you provided.</Message>
+            </Error>
+        """.trimIndent()
+        val (code, msg) = R2MultipartUploadManager.parseR2XmlError(xml)
+        assertEquals("SignatureDoesNotMatch", code)
+        assertTrue(msg!!.contains("signature"))
+    }
+
+    @Test
+    fun executeMultipartUpload_doesNotRetrySignatureDoesNotMatchAndAutoAborts() = runTest {
+        val dao = FakeCheckpointDao()
+        val gateway = FakeWorkerGateway()
+        val part1Attempts = AtomicInteger(0)
+        var capturedError: Throwable? = null
+
+        val manager = R2MultipartUploadManager(
+            context = null,
+            workerApi = gateway,
+            checkpointDao = dao,
+            customPartUploader = R2PartUploader { _, slice, _, _, onBytesDelta ->
+                part1Attempts.incrementAndGet()
+                // Simulate client streaming bytes over socket before R2 rejects with 403 SignatureDoesNotMatch
+                onBytesDelta(slice.lengthBytes)
+                throw R2MultipartUploadManager.R2PartPutHttpException(
+                    statusCode = 403,
+                    r2ErrorCode = "SignatureDoesNotMatch",
+                    r2ErrorMessage = "The request signature we calculated does not match",
+                    message = "Direct R2 PUT failed for part 1 (HTTP 403 • SignatureDoesNotMatch)"
+                )
+            }
+        )
+
+        val result = manager.executeMultipartUpload(
+            workerBaseUrl = "https://worker.example.dev",
+            roomCode = "SIG403",
+            resumeCheckpoint = null,
+            contentUri = "content://local/video/sig",
+            fileName = "episode.mkv",
+            mimeType = "video/x-matroska",
+            fileSizeBytes = 6L * 1024L * 1024L,
+            lowEndMode = true,
+            onInitCreated = { _, _, _, _, _ -> },
+            onCompleted = { },
+            onFailed = { capturedError = it }
+        )
+
+        assertTrue(result.isFailure)
+        assertEquals(1, part1Attempts.get()) // Must NOT retry on SignatureDoesNotMatch!
+        assertEquals(1, gateway.abortCalls.get()) // Automatically aborts incomplete upload on R2
+        assertNull(dao.getForRoom("SIG403")) // Clears bad checkpoint
+        assertEquals(R2UploadPhase.FAILED, manager.state.value.phase)
+        assertEquals("SignatureDoesNotMatch", manager.state.value.errorCode)
+        assertEquals(0L, manager.state.value.confirmedBytes) // Never falsely reports confirmed bytes
+        assertTrue(capturedError != null)
+    }
+
+    @Test
+    fun progressFraction_capsAt95PercentUntilPart200Confirmed() {
+        val stateBefore200 = com.example.data.model.R2UploadUiState(
+            phase = R2UploadPhase.UPLOADING,
+            totalBytes = 8_000_000L,
+            uploadedBytes = 8_000_000L, // socket flushed 100%
+            confirmedBytes = 0L, // R2 has not returned HTTP 200 yet
+            completedParts = 0,
+            totalParts = 1
+        )
+        assertTrue(stateBefore200.progressFraction <= 0.95f)
+        assertEquals(0f, stateBefore200.confirmedFraction, 0.001f)
+
+        val stateAfter200 = stateBefore200.copy(
+            phase = R2UploadPhase.COMPLETED,
+            confirmedBytes = 8_000_000L,
+            completedParts = 1
+        )
+        assertEquals(1f, stateAfter200.progressFraction, 0.001f)
+        assertEquals(1f, stateAfter200.confirmedFraction, 0.001f)
     }
 
     @Test

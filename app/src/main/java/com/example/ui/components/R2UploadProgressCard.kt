@@ -106,7 +106,7 @@ fun R2UploadProgressCard(
                                 isThisRoomUpload && uploadState.phase == R2UploadPhase.INITIALIZING ->
                                     stringResource(R.string.r2_status_initializing)
                                 isThisRoomUpload && uploadState.phase == R2UploadPhase.UPLOADING ->
-                                    "Part ${uploadState.completedParts}/${max(uploadState.totalParts, 1)} • ${formatBytesPerSec(uploadState.bytesPerSecond)}"
+                                    "Confirmed ${uploadState.completedParts}/${max(uploadState.totalParts, 1)} parts • ${formatBytesPerSec(uploadState.bytesPerSecond)}"
                                 isThisRoomUpload && uploadState.phase == R2UploadPhase.PAUSED ->
                                     stringResource(R.string.r2_status_paused)
                                 isThisRoomUpload && uploadState.phase == R2UploadPhase.COMPLETING ->
@@ -126,7 +126,7 @@ fun R2UploadProgressCard(
                             } else {
                                 MaterialTheme.colorScheme.onSurfaceVariant
                             },
-                            maxLines = 2,
+                            maxLines = 3,
                             overflow = TextOverflow.Ellipsis
                         )
                     }
@@ -134,6 +134,8 @@ fun R2UploadProgressCard(
 
                 if (roomIsR2 && roomR2Status == R2MediaStatus.READY) {
                     GlassTagPill("R2 DIRECT", accent = MaterialTheme.colorScheme.secondary)
+                } else if (isThisRoomUpload && uploadState.phase == R2UploadPhase.FAILED && !uploadState.errorCode.isNullOrBlank()) {
+                    GlassTagPill(uploadState.errorCode, accent = MaterialTheme.colorScheme.error)
                 } else if (isThisRoomUpload && uploadState.isActive) {
                     GlassTagPill("${(uploadState.progressFraction * 100).toInt()}%")
                 }
@@ -145,6 +147,7 @@ fun R2UploadProgressCard(
                     Text(
                         text = uploadState.fileName,
                         style = MaterialTheme.typography.labelLarge,
+                        color = MaterialTheme.colorScheme.onSurface,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
@@ -169,12 +172,16 @@ fun R2UploadProgressCard(
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
                         Text(
-                            text = "${formatByteSize(uploadState.uploadedBytes)} / ${formatByteSize(uploadState.totalBytes)}",
+                            text = "Verified ${formatByteSize(uploadState.confirmedBytes)} / ${formatByteSize(uploadState.totalBytes)}",
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                         Text(
-                            text = "${(uploadState.progressFraction * 100).toInt()}%",
+                            text = if (uploadState.phase == R2UploadPhase.UPLOADING && uploadState.completedParts < uploadState.totalParts && uploadState.progressFraction >= 0.95f) {
+                                "Confirming part…"
+                            } else {
+                                "${(uploadState.progressFraction * 100).toInt()}%"
+                            },
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.primary
                         )

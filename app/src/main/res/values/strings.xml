@@ -13,4 +13,7 @@
     <string name="r2_action_resume">Resume</string>
     <string name="r2_action_cancel">Cancel</string>
     <string name="r2_action_delete_cd">Delete video from Cloudflare R2</string>
+    <string name="direct_sync_title">Direct Playback Sync</string>
+    <string name="direct_sync_subtitle">Already have the same video locally? Sync playback with friends with zero upload.</string>
+    <string name="direct_sync_checking">Fingerprinting local media file…</string>
 </resources>

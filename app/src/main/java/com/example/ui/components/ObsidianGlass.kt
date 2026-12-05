@@ -28,11 +28,13 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -74,49 +76,52 @@ fun AudioReactiveBackdrop(
     val secondary = MaterialTheme.colorScheme.secondary
     val bg = MaterialTheme.colorScheme.background
 
-    Box(modifier = modifier.fillMaxSize().background(bg)) {
-        if (!lowEnd) {
-            Canvas(modifier = Modifier.fillMaxSize()) {
-                val radius1 = size.minDimension * (0.68f + smoothEnergy * 0.34f)
-                val radius2 = size.minDimension * (0.52f + smoothEnergy * 0.28f)
-                drawCircle(
-                    brush = Brush.radialGradient(
-                        colors = listOf(
-                            primary.copy(alpha = (0.14f + smoothEnergy * 0.18f).coerceAtMost(0.36f)),
-                            Color.Transparent
+    CompositionLocalProvider(LocalContentColor provides MaterialTheme.colorScheme.onBackground) {
+        Box(modifier = modifier.fillMaxSize().background(bg)) {
+            if (!lowEnd) {
+                Canvas(modifier = Modifier.fillMaxSize()) {
+                    val radius1 = size.minDimension * (0.68f + smoothEnergy * 0.34f)
+                    val radius2 = size.minDimension * (0.52f + smoothEnergy * 0.28f)
+                    drawCircle(
+                        brush = Brush.radialGradient(
+                            colors = listOf(
+                                primary.copy(alpha = (0.14f + smoothEnergy * 0.18f).coerceAtMost(0.36f)),
+                                Color.Transparent
+                            ),
+                            center = Offset(size.width * 0.18f, size.height * 0.12f),
+                            radius = radius1
                         ),
-                        center = Offset(size.width * 0.18f, size.height * 0.12f),
-                        radius = radius1
-                    ),
-                    radius = radius1,
-                    center = Offset(size.width * 0.18f, size.height * 0.12f)
-                )
-                drawCircle(
-                    brush = Brush.radialGradient(
-                        colors = listOf(
-                            secondary.copy(alpha = (0.10f + smoothEnergy * 0.15f).coerceAtMost(0.30f)),
-                            Color.Transparent
+                        radius = radius1,
+                        center = Offset(size.width * 0.18f, size.height * 0.12f)
+                    )
+                    drawCircle(
+                        brush = Brush.radialGradient(
+                            colors = listOf(
+                                secondary.copy(alpha = (0.10f + smoothEnergy * 0.15f).coerceAtMost(0.30f)),
+                                Color.Transparent
+                            ),
+                            center = Offset(size.width * 0.86f, size.height * 0.76f),
+                            radius = radius2
                         ),
-                        center = Offset(size.width * 0.86f, size.height * 0.76f),
-                        radius = radius2
-                    ),
-                    radius = radius2,
-                    center = Offset(size.width * 0.86f, size.height * 0.76f)
-                )
+                        radius = radius2,
+                        center = Offset(size.width * 0.86f, size.height * 0.76f)
+                    )
+                }
             }
+            content()
         }
-        content()
     }
 }
 
 /**
- * Rounded frosted Obsidian Glass container with luminous 1dp top-lit border.
+ * Rounded frosted Obsidian Glass container with luminous 1dp top-lit border
+ * and guaranteed high-contrast `LocalContentColor`.
  */
 @Composable
 fun GlassCard(
     modifier: Modifier = Modifier,
     shape: Shape = RoundedCornerShape(28.dp),
-    containerColor: Color = MaterialTheme.colorScheme.surface.copy(alpha = 0.74f),
+    containerColor: Color = MaterialTheme.colorScheme.surface.copy(alpha = 0.80f),
     borderColor: Color = ObsidianGlassBorder,
     contentPadding: PaddingValues = PaddingValues(18.dp),
     onClick: (() -> Unit)? = null,
@@ -137,7 +142,9 @@ fun GlassCard(
         .border(BorderStroke(1.dp, borderColor), shape)
         .let { m -> if (onClick != null) m.clickable(onClick = onClick) else m }
 
-    Box(modifier = baseMod.padding(contentPadding), content = content)
+    CompositionLocalProvider(LocalContentColor provides MaterialTheme.colorScheme.onSurface) {
+        Box(modifier = baseMod.padding(contentPadding), content = content)
+    }
 }
 
 /**

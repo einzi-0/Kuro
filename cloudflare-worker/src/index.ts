@@ -10,7 +10,7 @@ import {
 } from "./handlers/uploads";
 import { Env, HttpError, jsonResponse, parseIntEnv } from "./types";
 
-const WORKER_VERSION = "1.0.0";
+const WORKER_VERSION = "1.0001";
 
 async function routeRequest(req: Request, env: Env): Promise<Response> {
   const url = new URL(req.url);

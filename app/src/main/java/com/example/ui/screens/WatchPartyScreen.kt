@@ -33,6 +33,8 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.material.icons.rounded.CallEnd
+import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.GroupAdd
 import androidx.compose.material.icons.rounded.Headphones
 import androidx.compose.material.icons.rounded.HeadsetOff
@@ -53,6 +55,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -63,9 +66,11 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
@@ -73,15 +78,19 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil.compose.AsyncImage
 import com.example.R
 import com.example.data.model.LibraryItem
+import com.example.data.model.ParticipantMatchStatus
 import com.example.data.model.UiState
 import com.example.data.model.VoiceParticipant
 import com.example.data.model.WatchRoom
+import com.example.data.model.WatchRoomMediaSource
 import com.example.data.model.WatchRoomMode
 import com.example.ui.components.AudioSpectrumBars
+import com.example.ui.components.DirectPlaybackSyncCard
 import com.example.ui.components.GlassCard
 import com.example.ui.components.GlassTagPill
 import com.example.ui.components.R2UploadProgressCard
 import com.example.viewmodel.KuroViewModel
+import kotlinx.coroutines.delay
 
 @Composable
 fun WatchPartyScreen(
@@ -89,11 +98,18 @@ fun WatchPartyScreen(
     onOpenFullscreenPlayer: () -> Unit
 ) {
     val context = LocalContext.current
+    val clipboardManager = LocalClipboardManager.current
     val activeRoom by viewModel.activeRoom.collectAsStateWithLifecycle()
     val myRoomsState by viewModel.myRoomsState.collectAsStateWithLifecycle()
     val libraryState by viewModel.libraryState.collectAsStateWithLifecycle()
     val chatMessages by viewModel.chatMessages.collectAsStateWithLifecycle()
     val voiceParticipants by viewModel.voiceParticipants.collectAsStateWithLifecycle()
+    val roomParticipants by viewModel.roomParticipants.collectAsStateWithLifecycle()
+    val localDirectFingerprint by viewModel.localDirectFingerprint.collectAsStateWithLifecycle()
+    val localMatchEvaluation by viewModel.localMatchEvaluation.collectAsStateWithLifecycle()
+    val isFingerprintingLocalFile by viewModel.isFingerprintingLocalFile.collectAsStateWithLifecycle()
+    val syncHealthStatus by viewModel.syncHealthStatus.collectAsStateWithLifecycle()
+    val syncDriftMs by viewModel.syncDriftMs.collectAsStateWithLifecycle()
     val playerSnap by viewModel.playerState.collectAsStateWithLifecycle()
     val r2UploadState by viewModel.r2UploadState.collectAsStateWithLifecycle()
     val prefs by viewModel.prefs.collectAsStateWithLifecycle()
@@ -107,6 +123,14 @@ fun WatchPartyScreen(
     var joinCodeInput by remember { mutableStateOf("") }
     var passphraseInput by remember { mutableStateOf("") }
     var chatDraft by remember { mutableStateOf("") }
+    var copiedRoomCode by remember { mutableStateOf(false) }
+
+    LaunchedEffect(copiedRoomCode) {
+        if (copiedRoomCode) {
+            delay(1800L)
+            copiedRoomCode = false
+        }
+    }
 
     val micPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission()
@@ -119,6 +143,14 @@ fun WatchPartyScreen(
     ) { uri ->
         if (uri != null) {
             viewModel.startLocalVideoUploadToRoom(uri)
+        }
+    }
+
+    val directSyncFilePickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            viewModel.selectLocalFileForDirectSync(uri)
         }
     }
 
@@ -164,15 +196,45 @@ fun WatchPartyScreen(
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Column(modifier = Modifier.weight(1f)) {
-                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Row(
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
                                     GlassTagPill("CODE: ${room.roomCode}")
+                                    IconButton(
+                                        onClick = {
+                                            clipboardManager.setText(AnnotatedString(room.roomCode))
+                                            copiedRoomCode = true
+                                        },
+                                        modifier = Modifier
+                                            .size(32.dp)
+                                            .clip(CircleShape)
+                                            .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f))
+                                            .testTag("copy_room_code_button")
+                                    ) {
+                                        Icon(
+                                            imageVector = if (copiedRoomCode) Icons.Rounded.Check else Icons.Rounded.ContentCopy,
+                                            contentDescription = "Copy invite code",
+                                            tint = if (copiedRoomCode) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.onSurface,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                    }
+                                    val sourceBadge = when (WatchRoomMediaSource.fromRaw(room.mediaSourceType)) {
+                                        WatchRoomMediaSource.LOCAL_DIRECT_SYNC -> "DIRECT SYNC"
+                                        WatchRoomMediaSource.R2_SHARED -> "R2 STREAM"
+                                        WatchRoomMediaSource.DIRECT -> if (isListeningRoom) "LISTENING" else "CINEMA"
+                                    }
                                     GlassTagPill(
-                                        text = if (isListeningRoom) "LISTENING ROOM" else "CINEMA SYNC",
+                                        text = sourceBadge,
                                         accent = MaterialTheme.colorScheme.secondary
                                     )
                                 }
                                 Spacer(Modifier.height(6.dp))
-                                Text(room.title, style = MaterialTheme.typography.headlineMedium)
+                                Text(
+                                    text = room.title,
+                                    style = MaterialTheme.typography.headlineMedium,
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
                                 Text(
                                     text = "${room.memberUids.size} synced • Host: ${room.hostName}",
                                     style = MaterialTheme.typography.labelMedium,
@@ -251,6 +313,9 @@ fun WatchPartyScreen(
                         }
 
                         // Synchronized Playback Controls
+                        val isDirectSyncWaiting =
+                            WatchRoomMediaSource.fromRaw(room.mediaSourceType) == WatchRoomMediaSource.LOCAL_DIRECT_SYNC &&
+                                localMatchEvaluation?.status != ParticipantMatchStatus.READY
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(10.dp)
@@ -259,8 +324,9 @@ fun WatchPartyScreen(
                                 onClick = {
                                     val nextPlay = !playerSnap.isPlaying
                                     viewModel.playerController.setPlaying(nextPlay)
-                                    viewModel.broadcastRoomPlayback(nextPlay, playerSnap.positionMs)
+                                    viewModel.broadcastRoomPlayback(nextPlay, playerSnap.positionMs, force = true)
                                 },
+                                enabled = !isDirectSyncWaiting,
                                 shape = RoundedCornerShape(22.dp),
                                 modifier = Modifier
                                     .weight(1f)
@@ -271,7 +337,13 @@ fun WatchPartyScreen(
                                     contentDescription = null
                                 )
                                 Spacer(Modifier.width(6.dp))
-                                Text(if (playerSnap.isPlaying) "Pause All" else "Play All")
+                                Text(
+                                    when {
+                                        isDirectSyncWaiting -> "Match File First"
+                                        playerSnap.isPlaying -> "Pause All"
+                                        else -> "Play All"
+                                    }
+                                )
                             }
 
                             if (!isListeningRoom) {
@@ -308,6 +380,33 @@ fun WatchPartyScreen(
                         }
                     }
                 }
+            }
+
+            // Direct Playback Synchronisation Panel (Local Matched Video — Zero R2 Upload)
+            item {
+                DirectPlaybackSyncCard(
+                    room = room,
+                    currentUserId = viewModel.currentUserId,
+                    isHost = room.hostUid == viewModel.currentUserId,
+                    participants = roomParticipants,
+                    localFingerprint = localDirectFingerprint,
+                    matchEvaluation = localMatchEvaluation,
+                    isFingerprinting = isFingerprintingLocalFile,
+                    syncHealth = syncHealthStatus,
+                    driftMs = syncDriftMs,
+                    onSelectLocalFile = {
+                        directSyncFilePickerLauncher.launch(
+                            arrayOf("video/*", "audio/*", "application/octet-stream")
+                        )
+                    },
+                    onStartSyncedPlayback = { viewModel.startDirectSyncedPlayback() },
+                    onFallbackToR2Upload = {
+                        localVideoPickerLauncher.launch(
+                            arrayOf("video/*", "audio/*", "application/octet-stream")
+                        )
+                    },
+                    onTransferHost = { participant -> viewModel.transferHostTo(participant) }
+                )
             }
 
             // Direct-to-Cloudflare-R2 Shared Watch-Party Media Panel
