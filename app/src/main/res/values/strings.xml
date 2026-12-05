@@ -1,19 +1,25 @@
 <resources>
     <string name="app_name">Kuro</string>
     <string name="r2_shared_stream_title">Cloudflare R2 Shared Stream</string>
-    <string name="r2_shared_stream_subtitle">Upload a local video once to private R2 so every viewer streams directly</string>
-    <string name="r2_status_initializing">Preparing R2 multipart upload…</string>
+    <string name="r2_shared_stream_subtitle">Upload a local video once to private cloud storage so every viewer streams directly</string>
+    <string name="r2_status_initializing">Preparing cloud multipart upload…</string>
     <string name="r2_status_paused">Upload paused — checkpoint saved on device</string>
-    <string name="r2_status_completing">Finalizing R2 object &amp; syncing room…</string>
+    <string name="r2_status_completing">Finalizing cloud object &amp; syncing room…</string>
     <string name="r2_status_failed">Upload interrupted — tap Resume to continue</string>
-    <string name="r2_worker_unconfigured_hint">Set your Cloudflare R2 Watch-Party Worker URL in Settings before uploading.</string>
-    <string name="r2_action_upload_local_video">Upload Local Video to R2</string>
-    <string name="r2_action_replace_video">Replace R2 Video</string>
+    <string name="r2_worker_unconfigured_hint">Add a Cloudflare R2, AWS S3, Spaces, B2, or Worker profile in Studio -> Cloud before uploading.</string>
+    <string name="r2_action_upload_local_video">Upload Local Video to Cloud</string>
+    <string name="r2_action_replace_video">Replace Shared Video</string>
     <string name="r2_action_pause">Pause</string>
     <string name="r2_action_resume">Resume</string>
     <string name="r2_action_cancel">Cancel</string>
-    <string name="r2_action_delete_cd">Delete video from Cloudflare R2</string>
+    <string name="r2_action_delete_cd">Delete video from cloud storage</string>
     <string name="direct_sync_title">Direct Playback Sync</string>
     <string name="direct_sync_subtitle">Already have the same video locally? Sync playback with friends with zero upload.</string>
     <string name="direct_sync_checking">Fingerprinting local media file…</string>
+    <string name="wizard_welcome_title">Welcome to Kuro</string>
+    <string name="wizard_skip">Skip</string>
+    <string name="profile_screen_title">Profile</string>
+    <string name="storage_add_profile">Add Cloud Provider</string>
+    <string name="subtitle_studio_title">Subtitle Studio</string>
+    <string name="player_snapshot_saved">Clean frame snapshot saved to Pictures/Kuro</string>
 </resources>

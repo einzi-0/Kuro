@@ -1,18 +1,20 @@
 package com.example.ui.screens
 
-import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.foundation.Image
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -20,26 +22,27 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.LazyRow
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.GridItemSpan
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
-import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Cast
-import androidx.compose.material.icons.rounded.CloudDone
-import androidx.compose.material.icons.rounded.CloudOff
-import androidx.compose.material.icons.rounded.DeleteOutline
-import androidx.compose.material.icons.rounded.DownloadForOffline
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.CreateNewFolder
+import androidx.compose.material.icons.rounded.FilterList
 import androidx.compose.material.icons.rounded.FolderOpen
-import androidx.compose.material.icons.rounded.Lock
+import androidx.compose.material.icons.rounded.GridView
+import androidx.compose.material.icons.rounded.Movie
 import androidx.compose.material.icons.rounded.PlayArrow
-import androidx.compose.material.icons.rounded.PlaylistAdd
 import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.ViewList
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FloatingActionButton
@@ -50,7 +53,9 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -64,751 +69,689 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil.compose.AsyncImage
-import com.example.R
-import com.example.data.model.CloudPlaylist
+import com.example.data.library.LibrarySeriesOrganizer
+import com.example.data.model.LibraryFilterOption
 import com.example.data.model.LibraryItem
+import com.example.data.model.LibrarySortOption
+import com.example.data.model.LibraryViewMode
 import com.example.data.model.MediaKind
 import com.example.data.model.MediaSourceType
-import com.example.data.model.UiState
-import com.example.data.network.ReleaseFilenameParser
+import com.example.data.model.SeriesGroup
 import com.example.ui.components.GlassCard
-import com.example.ui.components.GlassTagPill
-import com.example.ui.components.obsidianBlur
-import com.example.ui.theme.LocalLowEndMode
+import com.example.ui.components.formatTimeCompact
 import com.example.viewmodel.KuroViewModel
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun LibraryScreen(
     viewModel: KuroViewModel,
-    onOpenPlayer: (LibraryItem) -> Unit,
+    onOpenSeriesDetail: (String) -> Unit,
+    onOpenPlayer: () -> Unit,
     onOpenCastSheet: () -> Unit
 ) {
-    val libraryState by viewModel.libraryState.collectAsStateWithLifecycle()
-    val playlistsState by viewModel.playlistsState.collectAsStateWithLifecycle()
-    val vaultItems by viewModel.vaultItems.collectAsStateWithLifecycle()
-    val isFetching by viewModel.isFetchingMetadata.collectAsStateWithLifecycle()
-    val isSynced by viewModel.isOfflineSynced.collectAsStateWithLifecycle()
-    val lowEnd = LocalLowEndMode.current
+    val allItems by viewModel.libraryItems.collectAsStateWithLifecycle()
+    val categories by viewModel.categories.collectAsStateWithLifecycle()
+    val prefs by viewModel.prefs.collectAsStateWithLifecycle()
 
-    var selectedFilter by remember { mutableStateOf<MediaSourceType?>(null) }
+    var selectedCategory by remember { mutableStateOf("All") }
+    var searchOpen by remember { mutableStateOf(false) }
     var searchQuery by remember { mutableStateOf("") }
-    var showAddSheet by remember { mutableStateOf(false) }
-    var playlistPickerItem by remember { mutableStateOf<LibraryItem?>(null) }
+    var activeFilter by remember { mutableStateOf(LibraryFilterOption.ALL) }
+    var showFilterSheet by remember { mutableStateOf(false) }
+    var showAddMediaDialog by remember { mutableStateOf(false) }
+    var showAddCategoryDialog by remember { mutableStateOf(false) }
 
-    val safMediaLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.OpenDocument()
-    ) { uri: Uri? ->
+    val localFilePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) {
-            viewModel.importLocalSafMedia(uri)
-            showAddSheet = false
-        }
-    }
-
-    val allItems = (libraryState as? UiState.Success)?.data.orEmpty()
-    val filteredItems = remember(allItems, selectedFilter, searchQuery) {
-        allItems.filter { item ->
-            val matchesSource = selectedFilter == null || item.sourceType == selectedFilter!!.name
-            val matchesQuery = searchQuery.isBlank() ||
-                item.title.contains(searchQuery, ignoreCase = true) ||
-                item.releaseGroup.contains(searchQuery, ignoreCase = true) ||
-                item.genres.any { it.contains(searchQuery, ignoreCase = true) }
-            matchesSource && matchesQuery
-        }
-    }
-    val heroItem = allItems.firstOrNull()
-    val vaultedIds = remember(vaultItems) {
-        vaultItems.filter { it.downloadState == "ENCRYPTED" }.map { it.itemId }.toSet()
-    }
-
-    Box(modifier = Modifier.fillMaxSize()) {
-        LazyColumn(
-            modifier = Modifier
-                .fillMaxSize()
-                .statusBarsPadding(),
-            contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 12.dp, bottom = 124.dp),
-            verticalArrangement = Arrangement.spacedBy(18.dp)
-        ) {
-            item {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Column {
-                        Text(
-                            text = "Kuro Library",
-                            style = MaterialTheme.typography.headlineLarge,
-                            color = MaterialTheme.colorScheme.onBackground
-                        )
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Icon(
-                                imageVector = if (isSynced) Icons.Rounded.CloudDone else Icons.Rounded.CloudOff,
-                                contentDescription = "Sync status",
-                                tint = if (isSynced) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.error,
-                                modifier = Modifier.size(15.dp)
-                            )
-                            Spacer(Modifier.width(6.dp))
-                            Text(
-                                text = if (isSynced) "Cloud & Offline Vault Synced" else "Offline Mirror Active",
-                                style = MaterialTheme.typography.labelMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                    }
-
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        IconButton(
-                            onClick = onOpenCastSheet,
-                            modifier = Modifier
-                                .testTag("library_cast_button")
-                                .clip(CircleShape)
-                                .background(MaterialTheme.colorScheme.surface.copy(alpha = 0.8f))
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.Cast,
-                                contentDescription = "Cast to Chromecast, DLNA, or AirPlay",
-                                tint = MaterialTheme.colorScheme.primary
-                            )
-                        }
-                    }
-                }
-            }
-
-            // Hero Featured Card
-            item {
-                HeroCinemaBanner(
-                    heroItem = heroItem,
-                    lowEndMode = lowEnd,
-                    onPlay = { item ->
-                        viewModel.playLibraryItem(item)
-                        onOpenPlayer(item)
-                    },
-                    onAddFirst = { showAddSheet = true }
-                )
-            }
-
-            // Search & Source Filter Chips
-            item {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    OutlinedTextField(
-                        value = searchQuery,
-                        onValueChange = { searchQuery = it },
-                        placeholder = { Text("Search anime, SubsPlease group, or genre…") },
-                        leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null) },
-                        singleLine = true,
-                        shape = RoundedCornerShape(24.dp),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("library_search_input")
-                    )
-
-                    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        item {
-                            FilterChip(
-                                selected = selectedFilter == null,
-                                onClick = { selectedFilter = null },
-                                label = { Text("All (${allItems.size})") },
-                                shape = RoundedCornerShape(20.dp)
-                            )
-                        }
-                        items(MediaSourceType.entries) { src ->
-                            FilterChip(
-                                selected = selectedFilter == src,
-                                onClick = { selectedFilter = if (selectedFilter == src) null else src },
-                                label = { Text(src.label) },
-                                shape = RoundedCornerShape(20.dp)
-                            )
-                        }
-                    }
-                }
-            }
-
-            if (isFetching) {
-                item {
-                    GlassCard(modifier = Modifier.fillMaxWidth()) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            CircularProgressIndicator(
-                                modifier = Modifier.size(22.dp),
-                                strokeWidth = 2.dp
-                            )
-                            Spacer(Modifier.width(12.dp))
-                            Text(
-                                text = "Parsing release filename & fetching AniList cover art…",
-                                style = MaterialTheme.typography.bodyMedium
-                            )
-                        }
-                    }
-                }
-            }
-
-            when (val st = libraryState) {
-                is UiState.Loading -> {
-                    item {
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(vertical = 32.dp),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            CircularProgressIndicator()
-                        }
-                    }
-                }
-                is UiState.Error -> {
-                    item {
-                        GlassCard(modifier = Modifier.fillMaxWidth()) {
-                            Text(
-                                text = st.message,
-                                color = MaterialTheme.colorScheme.error,
-                                style = MaterialTheme.typography.bodyMedium
-                            )
-                        }
-                    }
-                }
-                is UiState.Success -> {
-                    if (filteredItems.isEmpty()) {
-                        item {
-                            GlassCard(modifier = Modifier.fillMaxWidth()) {
-                                Column(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalAlignment = Alignment.CenterHorizontally,
-                                    verticalArrangement = Arrangement.spacedBy(10.dp)
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.AutoAwesome,
-                                        contentDescription = null,
-                                        tint = MaterialTheme.colorScheme.primary,
-                                        modifier = Modifier.size(36.dp)
-                                    )
-                                    Text(
-                                        text = "Your Obsidian Library is Ready",
-                                        style = MaterialTheme.typography.titleLarge
-                                    )
-                                    Text(
-                                        text = "Add a Cloudflare R2 MKV link (like a SubsPlease/Nyaa release), a VPS JWT stream, a P2P magnet link, or a local MKV file. Kuro will auto-fetch cover art from AniList.",
-                                        style = MaterialTheme.typography.bodyMedium,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
-                                    Button(
-                                        onClick = { showAddSheet = true },
-                                        shape = RoundedCornerShape(22.dp),
-                                        modifier = Modifier.testTag("empty_add_media_button")
-                                    ) {
-                                        Icon(Icons.Rounded.Add, contentDescription = null)
-                                        Spacer(Modifier.width(8.dp))
-                                        Text("Add R2 / VPS / MKV Source")
-                                    }
-                                }
-                            }
-                        }
-                    } else {
-                        items(filteredItems, key = { it.id }) { item ->
-                            LibraryMediaCard(
-                                item = item,
-                                isVaultCached = item.id in vaultedIds,
-                                onPlay = {
-                                    viewModel.playLibraryItem(item)
-                                    onOpenPlayer(item)
-                                },
-                                onCacheVault = { viewModel.cacheItemToEncryptedVault(item) },
-                                onAddToPlaylist = { playlistPickerItem = item },
-                                onDelete = { viewModel.deleteLibraryItem(item.id) }
-                            )
-                        }
-                    }
-                }
-            }
-        }
-
-        FloatingActionButton(
-            onClick = { showAddSheet = true },
-            shape = RoundedCornerShape(24.dp),
-            containerColor = MaterialTheme.colorScheme.primary,
-            contentColor = MaterialTheme.colorScheme.onPrimary,
-            modifier = Modifier
-                .align(Alignment.BottomEnd)
-                .padding(end = 22.dp, bottom = 104.dp)
-                .testTag("fab_add_media")
-        ) {
-            Icon(Icons.Rounded.Add, contentDescription = "Add media source")
-        }
-    }
-
-    if (showAddSheet) {
-        ModalBottomSheet(
-            onDismissRequest = { showAddSheet = false },
-            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-            containerColor = MaterialTheme.colorScheme.surface,
-            shape = RoundedCornerShape(topStart = 32.dp, topEnd = 32.dp)
-        ) {
-            AddMediaSourceSheet(
-                onSubmit = { url, type, customTitle, kind ->
-                    viewModel.addMediaSource(url, type, customTitle, kind)
-                    showAddSheet = false
-                },
-                onPickLocalFile = {
-                    safMediaLauncher.launch(arrayOf("video/*", "audio/*", "application/octet-stream"))
-                }
+            viewModel.addLocalFileToLibrary(
+                uri = uri,
+                category = if (selectedCategory == "All") "Watching" else selectedCategory
             )
         }
     }
 
-    if (playlistPickerItem != null) {
-        val playlists = (playlistsState as? UiState.Success)?.data.orEmpty()
+    val categoryCounts = remember(allItems, categories) {
+        LibrarySeriesOrganizer.categoryCounts(allItems, categories)
+    }
+    val seriesList = remember(allItems, selectedCategory, searchQuery, activeFilter, prefs.librarySortOption) {
+        LibrarySeriesOrganizer.groupIntoSeries(
+            items = allItems,
+            selectedCategory = selectedCategory,
+            searchQuery = searchQuery,
+            filter = activeFilter,
+            sort = prefs.librarySortOption
+        )
+    }
+    val continueWatching = remember(allItems) {
+        LibrarySeriesOrganizer.continueWatchingItems(allItems)
+    }
+
+    val gridColumns = when (prefs.libraryViewMode) {
+        LibraryViewMode.GRID_2 -> 2
+        LibraryViewMode.GRID_3 -> 3
+        LibraryViewMode.LIST -> 1
+    }
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .statusBarsPadding()
+            .testTag("library_screen_root")
+    ) {
+        Column(modifier = Modifier.fillMaxSize()) {
+            // Clean Spacious Header
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 18.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                if (searchOpen) {
+                    OutlinedTextField(
+                        value = searchQuery,
+                        onValueChange = { searchQuery = it },
+                        placeholder = { Text("Search series, genres, studio…") },
+                        singleLine = true,
+                        trailingIcon = {
+                            IconButton(onClick = {
+                                searchQuery = ""
+                                searchOpen = false
+                            }) {
+                                Icon(Icons.Rounded.Close, contentDescription = "Close search")
+                            }
+                        },
+                        modifier = Modifier.fillMaxWidth().testTag("library_search_input")
+                    )
+                } else {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            text = "Library",
+                            style = MaterialTheme.typography.headlineMedium,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Spacer(Modifier.width(10.dp))
+                        Surface(
+                            shape = CircleShape,
+                            color = MaterialTheme.colorScheme.primaryContainer
+                        ) {
+                            Text(
+                                text = "${seriesList.size}",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 3.dp)
+                            )
+                        }
+                    }
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        IconButton(onClick = { searchOpen = true }, modifier = Modifier.testTag("library_search_button")) {
+                            Icon(Icons.Rounded.Search, contentDescription = "Search library")
+                        }
+                        IconButton(onClick = { showFilterSheet = true }, modifier = Modifier.testTag("library_filter_button")) {
+                            Icon(
+                                Icons.Rounded.FilterList,
+                                contentDescription = "Filter and sort",
+                                tint = if (activeFilter != LibraryFilterOption.ALL) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
+                            )
+                        }
+                        IconButton(
+                            onClick = {
+                                val nextMode = when (prefs.libraryViewMode) {
+                                    LibraryViewMode.GRID_2 -> LibraryViewMode.GRID_3
+                                    LibraryViewMode.GRID_3 -> LibraryViewMode.LIST
+                                    LibraryViewMode.LIST -> LibraryViewMode.GRID_2
+                                }
+                                viewModel.setLibraryViewMode(nextMode)
+                            },
+                            modifier = Modifier.testTag("library_view_toggle_button")
+                        ) {
+                            Icon(
+                                imageVector = if (prefs.libraryViewMode == LibraryViewMode.LIST) Icons.Rounded.ViewList else Icons.Rounded.GridView,
+                                contentDescription = "Switch grid layout"
+                            )
+                        }
+                        IconButton(onClick = onOpenCastSheet) {
+                            Icon(Icons.Rounded.Cast, contentDescription = "Cast devices")
+                        }
+                    }
+                }
+            }
+
+            // Category Tabs with Count Badges (Aniyomi-inspired)
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState())
+                    .padding(horizontal = 18.dp, vertical = 4.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                val allTabs = listOf("All") + categories
+                allTabs.forEach { cat ->
+                    val count = categoryCounts[cat] ?: 0
+                    val selected = selectedCategory.equals(cat, ignoreCase = true)
+                    Surface(
+                        shape = RoundedCornerShape(50),
+                        color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
+                        modifier = Modifier
+                            .clickable { selectedCategory = cat }
+                            .testTag("category_tab_${cat.lowercase().replace(" ", "_")}")
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 13.dp, vertical = 7.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Text(
+                                text = cat,
+                                style = MaterialTheme.typography.labelLarge,
+                                color = if (selected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface,
+                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
+                            )
+                            Text(
+                                text = "$count",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (selected) MaterialTheme.colorScheme.onPrimary.copy(alpha = 0.85f) else MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                }
+                IconButton(
+                    onClick = { showAddCategoryDialog = true },
+                    modifier = Modifier.size(34.dp).testTag("add_category_button")
+                ) {
+                    Icon(Icons.Rounded.CreateNewFolder, contentDescription = "Add category", tint = MaterialTheme.colorScheme.primary)
+                }
+            }
+
+            // Series Poster Grid + Continue Watching Rail
+            LazyVerticalGrid(
+                columns = GridCells.Fixed(gridColumns),
+                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 10.dp, bottom = 140.dp),
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+                modifier = Modifier.fillMaxSize()
+            ) {
+                // Continue Watching Horizontal Rail
+                if (continueWatching.isNotEmpty() && selectedCategory == "All" && searchQuery.isBlank()) {
+                    item(span = { GridItemSpan(gridColumns) }, key = "continue_watching_rail") {
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Text(
+                                "Continue Watching",
+                                style = MaterialTheme.typography.titleSmall,
+                                color = MaterialTheme.colorScheme.primary,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                continueWatching.forEach { item ->
+                                    ContinueWatchingCard(
+                                        item = item,
+                                        onClick = {
+                                            viewModel.playLibraryItem(item)
+                                            onOpenPlayer()
+                                        }
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // Empty State
+                if (seriesList.isEmpty()) {
+                    item(span = { GridItemSpan(gridColumns) }, key = "empty_library") {
+                        GlassCard(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(top = 24.dp),
+                            contentPadding = PaddingValues(22.dp)
+                        ) {
+                            Column(
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(10.dp),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Icon(
+                                    Icons.Rounded.Movie,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(44.dp)
+                                )
+                                Text(
+                                    "Your Library is Ready",
+                                    style = MaterialTheme.typography.titleLarge,
+                                    fontWeight = FontWeight.Bold
+                                )
+                                Text(
+                                    "Import videos from Cloudflare R2, AWS S3, DigitalOcean Spaces, Backblaze B2, MinIO, direct URLs, or local files. Kuro auto-groups episodes into series cards with AniList posters!",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                    Button(onClick = { showAddMediaDialog = true }) {
+                                        Icon(Icons.Rounded.Add, null, modifier = Modifier.size(18.dp))
+                                        Spacer(Modifier.width(6.dp))
+                                        Text("Add URL")
+                                    }
+                                    OutlinedButton(onClick = { localFilePicker.launch(arrayOf("video/*", "audio/*")) }) {
+                                        Icon(Icons.Rounded.FolderOpen, null, modifier = Modifier.size(18.dp))
+                                        Spacer(Modifier.width(6.dp))
+                                        Text("Local File")
+                                    }
+                                }
+                            }
+                        }
+                    }
+                } else {
+                    items(seriesList, key = { it.seriesKey }) { series ->
+                        if (prefs.libraryViewMode == LibraryViewMode.LIST) {
+                            SeriesListRowCard(
+                                series = series,
+                                onOpenDetail = { onOpenSeriesDetail(series.seriesKey) },
+                                onQuickPlay = {
+                                    viewModel.playLibraryItem(series.resumeEpisode)
+                                    onOpenPlayer()
+                                }
+                            )
+                        } else {
+                            SeriesPosterCard(
+                                series = series,
+                                compact = prefs.libraryViewMode == LibraryViewMode.GRID_3,
+                                onOpenDetail = { onOpenSeriesDetail(series.seriesKey) },
+                                onQuickPlay = {
+                                    viewModel.playLibraryItem(series.resumeEpisode)
+                                    onOpenPlayer()
+                                }
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        // Add Media FAB
+        FloatingActionButton(
+            onClick = { showAddMediaDialog = true },
+            containerColor = MaterialTheme.colorScheme.primary,
+            contentColor = MaterialTheme.colorScheme.onPrimary,
+            modifier = Modifier
+                .align(Alignment.BottomEnd)
+                .padding(end = 18.dp, bottom = 104.dp)
+                .testTag("add_media_fab")
+        ) {
+            Icon(Icons.Rounded.Add, contentDescription = "Add media")
+        }
+    }
+
+    // Filter & Sort Bottom Sheet
+    if (showFilterSheet) {
+        val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
         ModalBottomSheet(
-            onDismissRequest = { playlistPickerItem = null },
-            containerColor = MaterialTheme.colorScheme.surface,
-            shape = RoundedCornerShape(topStart = 32.dp, topEnd = 32.dp)
+            onDismissRequest = { showFilterSheet = false },
+            sheetState = sheetState,
+            containerColor = MaterialTheme.colorScheme.surface
         ) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 22.dp, vertical = 12.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp)
+                    .padding(horizontal = 20.dp, vertical = 10.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp)
             ) {
-                Text(
-                    text = "Add \"${playlistPickerItem!!.title}\" to Playlist",
-                    style = MaterialTheme.typography.titleLarge
-                )
-                if (playlists.isEmpty()) {
-                    Text(
-                        text = "No playlists yet. Create one in the Vault & Playlists tab first.",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                } else {
-                    playlists.forEach { pl: CloudPlaylist ->
-                        GlassCard(
-                            modifier = Modifier.fillMaxWidth(),
-                            onClick = {
-                                viewModel.addItemToPlaylist(pl, playlistPickerItem!!.id)
-                                playlistPickerItem = null
-                            }
-                        ) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Column {
-                                    Text(pl.name, style = MaterialTheme.typography.titleMedium)
-                                    Text(
-                                        "${pl.itemIds.size} items",
-                                        style = MaterialTheme.typography.labelMedium,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
-                                }
-                                Icon(Icons.Rounded.PlaylistAdd, contentDescription = null)
-                            }
-                        }
+                Text("Filter Library", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    LibraryFilterOption.entries.forEach { opt ->
+                        FilterChip(
+                            selected = activeFilter == opt,
+                            onClick = { activeFilter = opt },
+                            label = { Text(opt.label) }
+                        )
+                    }
+                }
+                Text("Sort By", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    LibrarySortOption.entries.forEach { sort ->
+                        FilterChip(
+                            selected = prefs.librarySortOption == sort,
+                            onClick = { viewModel.setLibrarySortOption(sort) },
+                            label = { Text(sort.label) }
+                        )
                     }
                 }
                 Spacer(Modifier.height(24.dp))
             }
         }
     }
+
+    if (showAddMediaDialog) {
+        AddMediaDialog(
+            categories = categories,
+            defaultCategory = if (selectedCategory == "All") "Watching" else selectedCategory,
+            onPickLocalFile = {
+                showAddMediaDialog = false
+                localFilePicker.launch(arrayOf("video/*", "audio/*"))
+            },
+            onDismiss = { showAddMediaDialog = false },
+            onAdd = { title, url, sourceType, mediaKind, category ->
+                viewModel.addMediaItem(title, url, sourceType, mediaKind, category)
+                showAddMediaDialog = false
+            }
+        )
+    }
+
+    if (showAddCategoryDialog) {
+        var catName by remember { mutableStateOf("") }
+        AlertDialog(
+            onDismissRequest = { showAddCategoryDialog = false },
+            title = { Text("New Library Category") },
+            text = {
+                OutlinedTextField(
+                    value = catName,
+                    onValueChange = { catName = it },
+                    label = { Text("Category Name (e.g. Spring 2026)") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            },
+            confirmButton = {
+                Button(
+                    enabled = catName.isNotBlank(),
+                    onClick = {
+                        viewModel.addCustomCategory(catName)
+                        showAddCategoryDialog = false
+                    }
+                ) { Text("Create") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showAddCategoryDialog = false }) { Text("Cancel") }
+            }
+        )
+    }
 }
 
 @Composable
-private fun HeroCinemaBanner(
-    heroItem: LibraryItem?,
-    lowEndMode: Boolean,
-    onPlay: (LibraryItem) -> Unit,
-    onAddFirst: () -> Unit
+private fun SeriesPosterCard(
+    series: SeriesGroup,
+    compact: Boolean,
+    onOpenDetail: () -> Unit,
+    onQuickPlay: () -> Unit
 ) {
-    GlassCard(
+    Box(
         modifier = Modifier
             .fillMaxWidth()
-            .height(216.dp),
-        shape = RoundedCornerShape(30.dp),
-        contentPadding = PaddingValues(0.dp)
+            .aspectRatio(2f / 3f)
+            .clip(RoundedCornerShape(16.dp))
+            .background(MaterialTheme.colorScheme.surfaceVariant)
+            .clickable(onClick = onOpenDetail)
+            .testTag("series_card_${series.seriesKey.take(16)}")
     ) {
-        Box(modifier = Modifier.fillMaxSize()) {
-            if (heroItem != null && (heroItem.bannerUrl.isNotBlank() || heroItem.coverUrl.isNotBlank())) {
-                AsyncImage(
-                    model = heroItem.bannerUrl.ifBlank { heroItem.coverUrl },
-                    contentDescription = heroItem.title,
-                    contentScale = ContentScale.Crop,
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .obsidianBlur(4.dp, lowEndMode)
-                )
-            } else {
-                Image(
-                    painter = painterResource(id = R.drawable.img_hero_obsidian_1796359464197),
-                    contentDescription = "Obsidian Cinema Hero",
-                    contentScale = ContentScale.Crop,
-                    modifier = Modifier.fillMaxSize()
-                )
-            }
-
+        if (series.coverUrl.isNotBlank()) {
+            AsyncImage(
+                model = series.coverUrl,
+                contentDescription = series.title,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize()
+            )
+        } else {
             Box(
                 modifier = Modifier
                     .fillMaxSize()
                     .background(
-                        Brush.verticalGradient(
+                        Brush.linearGradient(
                             listOf(
-                                Color.Black.copy(alpha = 0.15f),
-                                Color.Black.copy(alpha = 0.72f),
-                                MaterialTheme.colorScheme.surface.copy(alpha = 0.96f)
+                                MaterialTheme.colorScheme.surfaceVariant,
+                                MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)
                             )
                         )
-                    )
-            )
-
-            Column(
-                modifier = Modifier
-                    .align(Alignment.BottomStart)
-                    .fillMaxWidth()
-                    .padding(20.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ),
+                contentAlignment = Alignment.Center
             ) {
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    GlassTagPill(
-                        text = if (heroItem != null) {
-                            MediaSourceType.fromRaw(heroItem.sourceType).label
-                        } else "CLOUDFLARE R2 • VPS • P2P"
-                    )
-                    if (heroItem != null && heroItem.resolution.isNotBlank()) {
-                        GlassTagPill(heroItem.resolution, accent = MaterialTheme.colorScheme.secondary)
-                    }
-                }
-
-                Text(
-                    text = heroItem?.title ?: "Stream MKV Releases in Obsidian Glass",
-                    style = MaterialTheme.typography.headlineMedium,
-                    color = Color.White,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
+                Icon(
+                    Icons.Rounded.Movie,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary.copy(alpha = 0.7f),
+                    modifier = Modifier.size(38.dp)
                 )
-
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(
-                        text = heroItem?.let {
-                            buildString {
-                                if (it.episodeNumber > 0) append("Episode ${it.episodeNumber}")
-                                if (it.releaseGroup.isNotBlank()) {
-                                    if (isNotEmpty()) append(" • ")
-                                    append(it.releaseGroup)
-                                }
-                                if (isEmpty()) append("Ready for Hardware Playback")
-                            }
-                        } ?: "Auto-match Nyaa & SubsPlease files with AniList",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = Color.White.copy(alpha = 0.78f),
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f)
-                    )
-                    Spacer(Modifier.width(12.dp))
-                    Button(
-                        onClick = { if (heroItem != null) onPlay(heroItem) else onAddFirst() },
-                        shape = RoundedCornerShape(22.dp),
-                        modifier = Modifier.testTag("hero_primary_button")
-                    ) {
-                        Icon(
-                            imageVector = if (heroItem != null) Icons.Rounded.PlayArrow else Icons.Rounded.Add,
-                            contentDescription = null
-                        )
-                        Spacer(Modifier.width(6.dp))
-                        Text(if (heroItem != null) "Play" else "Add")
-                    }
-                }
             }
         }
-    }
-}
 
-@Composable
-private fun LibraryMediaCard(
-    item: LibraryItem,
-    isVaultCached: Boolean,
-    onPlay: () -> Unit,
-    onCacheVault: () -> Unit,
-    onAddToPlaylist: () -> Unit,
-    onDelete: () -> Unit
-) {
-    GlassCard(
-        modifier = Modifier
-            .fillMaxWidth()
-            .testTag("library_item_card_${item.id}"),
-        onClick = onPlay,
-        contentPadding = PaddingValues(14.dp)
-    ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Box(
-                modifier = Modifier
-                    .size(width = 76.dp, height = 104.dp)
-                    .clip(RoundedCornerShape(18.dp))
-                    .background(MaterialTheme.colorScheme.surfaceVariant)
-            ) {
-                if (item.coverUrl.isNotBlank()) {
-                    AsyncImage(
-                        model = item.coverUrl,
-                        contentDescription = item.title,
-                        contentScale = ContentScale.Crop,
-                        modifier = Modifier.fillMaxSize()
+        // Bottom Title Readability Gradient
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(
+                    Brush.verticalGradient(
+                        0f to Color.Transparent,
+                        0.55f to Color.Transparent,
+                        1f to Color.Black.copy(alpha = 0.88f)
                     )
-                } else {
-                    Image(
-                        painter = painterResource(
-                            id = if (item.mediaKind == MediaKind.AUDIO.name) {
-                                R.drawable.img_listening_ambient_1796359465052
-                            } else {
-                                R.drawable.img_hero_obsidian_1796359464197
-                            }
-                        ),
-                        contentDescription = item.title,
-                        contentScale = ContentScale.Crop,
-                        modifier = Modifier.fillMaxSize()
-                    )
-                }
-                if (isVaultCached) {
-                    Box(
-                        modifier = Modifier
-                            .align(Alignment.TopEnd)
-                            .padding(6.dp)
-                            .clip(CircleShape)
-                            .background(MaterialTheme.colorScheme.secondary.copy(alpha = 0.92f))
-                            .padding(4.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Lock,
-                            contentDescription = "Encrypted in Offline Vault",
-                            tint = MaterialTheme.colorScheme.onSecondary,
-                            modifier = Modifier.size(12.dp)
-                        )
-                    }
-                }
-            }
-
-            Spacer(Modifier.width(14.dp))
-
-            Column(
-                modifier = Modifier.weight(1f),
-                verticalArrangement = Arrangement.spacedBy(4.dp)
-            ) {
-                Text(
-                    text = item.title,
-                    style = MaterialTheme.typography.titleMedium,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis
                 )
-
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    if (item.episodeNumber > 0) {
-                        GlassTagPill("EP ${item.episodeNumber}")
-                    }
-                    if (item.resolution.isNotBlank()) {
-                        GlassTagPill(item.resolution, accent = MaterialTheme.colorScheme.secondary)
-                    }
-                    if (item.releaseGroup.isNotBlank()) {
-                        GlassTagPill(item.releaseGroup, accent = MaterialTheme.colorScheme.tertiary)
-                    }
-                }
-
-                if (item.synopsis.isNotBlank()) {
-                    Text(
-                        text = item.synopsis,
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
-
-                if (item.durationMs > 0L && item.lastPositionMs > 0L) {
-                    val progress = (item.lastPositionMs.toFloat() / item.durationMs.toFloat()).coerceIn(0f, 1f)
-                    LinearProgressIndicator(
-                        progress = { progress },
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(top = 4.dp)
-                            .height(4.dp)
-                            .clip(CircleShape)
-                    )
-                }
-
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.End
-                ) {
-                    IconButton(onClick = onCacheVault) {
-                        Icon(
-                            imageVector = Icons.Rounded.DownloadForOffline,
-                            contentDescription = "Cache encrypted in offline vault",
-                            tint = if (isVaultCached) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                    IconButton(onClick = onAddToPlaylist) {
-                        Icon(
-                            imageVector = Icons.Rounded.PlaylistAdd,
-                            contentDescription = "Add to cloud playlist",
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                    IconButton(onClick = onDelete) {
-                        Icon(
-                            imageVector = Icons.Rounded.DeleteOutline,
-                            contentDescription = "Delete media item",
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun AddMediaSourceSheet(
-    onSubmit: (String, MediaSourceType, String, MediaKind) -> Unit,
-    onPickLocalFile: () -> Unit
-) {
-    var urlInput by remember { mutableStateOf("") }
-    var customTitle by remember { mutableStateOf("") }
-    var sourceType by remember { mutableStateOf(MediaSourceType.CLOUDFLARE_R2) }
-    var mediaKind by remember { mutableStateOf(MediaKind.VIDEO) }
-
-    val parsedPreview = remember(urlInput) {
-        if (urlInput.isNotBlank()) ReleaseFilenameParser.parse(urlInput) else null
-    }
-
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 22.dp, vertical = 10.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp)
-    ) {
-        Text("Add Media to Kuro", style = MaterialTheme.typography.headlineMedium)
-        Text(
-            text = "Paste a Cloudflare R2 MKV URL (SubsPlease/Nyaa), VPS JWT endpoint, or P2P magnet link. Kuro parses release tags and fetches AniList cover art automatically.",
-            style = MaterialTheme.typography.bodyMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant
         )
 
-        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            items(MediaSourceType.entries) { src ->
-                FilterChip(
-                    selected = sourceType == src,
-                    onClick = { sourceType = src },
-                    label = { Text(src.label) },
-                    shape = RoundedCornerShape(18.dp)
+        // Top-Left Unwatched Count Badge (Mint Pill)
+        if (series.unwatchedCount > 0) {
+            Surface(
+                shape = RoundedCornerShape(8.dp),
+                color = Color(0xFFCCFFEE),
+                modifier = Modifier
+                    .align(Alignment.TopStart)
+                    .padding(8.dp)
+            ) {
+                Text(
+                    text = "${series.unwatchedCount}",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = Color(0xFF04201A),
+                    fontWeight = FontWeight.ExtraBold,
+                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
                 )
             }
         }
 
-        OutlinedTextField(
-            value = urlInput,
-            onValueChange = { urlInput = it },
-            label = {
-                Text(
-                    when (sourceType) {
-                        MediaSourceType.CLOUDFLARE_R2 -> "Cloudflare R2 URL or bucket MKV path"
-                        MediaSourceType.VPS_JWT -> "VPS Stream URL (Bearer JWT auto-attached)"
-                        MediaSourceType.P2P_TORRENT -> "Magnet URI (magnet:?xt=urn:btih:...)"
-                        MediaSourceType.LOCAL_SAF -> "Local Media URI"
-                    }
-                )
-            },
-            placeholder = { Text("https://r2.bucket.dev/[SubsPlease] Frieren - 01 (1080p).mkv") },
-            shape = RoundedCornerShape(20.dp),
+        // Top-Right Storage Source Badge
+        Surface(
+            shape = RoundedCornerShape(8.dp),
+            color = Color.Black.copy(alpha = 0.68f),
+            border = BorderStroke(0.75.dp, Color(0xFFCCFFEE).copy(alpha = 0.45f)),
+            modifier = Modifier
+                .align(Alignment.TopEnd)
+                .padding(8.dp)
+        ) {
+            Text(
+                text = series.sourceType.badge,
+                style = MaterialTheme.typography.labelSmall,
+                color = Color(0xFFCCFFEE),
+                fontWeight = FontWeight.Bold,
+                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+            )
+        }
+
+        // Bottom Title + One-Tap Quick-Resume Play Button
+        Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .testTag("add_media_url_input")
-        )
-
-        AnimatedVisibility(visible = parsedPreview != null) {
-            parsedPreview?.let { p ->
-                GlassCard(
-                    modifier = Modifier.fillMaxWidth(),
-                    contentPadding = PaddingValues(12.dp)
-                ) {
-                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        Text(
-                            text = "Auto-Parsed Release Preview",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = MaterialTheme.colorScheme.primary
-                        )
-                        Text(
-                            text = "${p.cleanTitle}" +
-                                (if (p.episodeNumber > 0) " • Ep ${p.episodeNumber}" else "") +
-                                (if (p.resolution.isNotBlank()) " • ${p.resolution}" else "") +
-                                (if (p.releaseGroup.isNotBlank()) " • [${p.releaseGroup}]" else ""),
-                            style = MaterialTheme.typography.bodyMedium
-                        )
-                    }
+                .align(Alignment.BottomCenter)
+                .padding(horizontal = 9.dp, vertical = 9.dp),
+            verticalAlignment = Alignment.Bottom,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Text(
+                text = series.title,
+                style = if (compact) MaterialTheme.typography.labelSmall else MaterialTheme.typography.labelLarge,
+                color = Color.White,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f).padding(end = 6.dp)
+            )
+            Surface(
+                shape = RoundedCornerShape(10.dp),
+                color = Color(0xFFCCFFEE),
+                modifier = Modifier
+                    .size(if (compact) 30.dp else 36.dp)
+                    .clickable(onClick = onQuickPlay)
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Icon(
+                        Icons.Rounded.PlayArrow,
+                        contentDescription = "Quick resume ${series.title}",
+                        tint = Color(0xFF04201A),
+                        modifier = Modifier.size(if (compact) 18.dp else 22.dp)
+                    )
                 }
             }
         }
-
-        OutlinedTextField(
-            value = customTitle,
-            onValueChange = { customTitle = it },
-            label = { Text("Override Title (optional for AniList lookup)") },
-            singleLine = true,
-            shape = RoundedCornerShape(20.dp),
-            modifier = Modifier.fillMaxWidth()
-        )
-
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            FilterChip(
-                selected = mediaKind == MediaKind.VIDEO,
-                onClick = { mediaKind = MediaKind.VIDEO },
-                label = { Text("Video / MKV") },
-                shape = RoundedCornerShape(18.dp)
-            )
-            FilterChip(
-                selected = mediaKind == MediaKind.AUDIO,
-                onClick = { mediaKind = MediaKind.AUDIO },
-                label = { Text("Hi-Res Audio") },
-                shape = RoundedCornerShape(18.dp)
-            )
-        }
-
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(10.dp)
-        ) {
-            OutlinedButton(
-                onClick = onPickLocalFile,
-                shape = RoundedCornerShape(22.dp),
-                modifier = Modifier
-                    .weight(1f)
-                    .height(50.dp)
-                    .testTag("pick_local_mkv_button")
-            ) {
-                Icon(Icons.Rounded.FolderOpen, contentDescription = null)
-                Spacer(Modifier.width(6.dp))
-                Text("Pick Local File")
-            }
-
-            Button(
-                onClick = { onSubmit(urlInput, sourceType, customTitle, mediaKind) },
-                enabled = urlInput.isNotBlank(),
-                shape = RoundedCornerShape(22.dp),
-                modifier = Modifier
-                    .weight(1f)
-                    .height(50.dp)
-                    .testTag("confirm_add_media_button")
-            ) {
-                Text("Fetch & Add")
-            }
-        }
-
-        Spacer(Modifier.height(22.dp))
     }
+}
+
+@Composable
+private fun SeriesListRowCard(
+    series: SeriesGroup,
+    onOpenDetail: () -> Unit,
+    onQuickPlay: () -> Unit
+) {
+    GlassCard(
+        modifier = Modifier.fillMaxWidth(),
+        contentPadding = PaddingValues(12.dp),
+        onClick = onOpenDetail
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            Box(
+                modifier = Modifier
+                    .size(width = 56.dp, height = 78.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(MaterialTheme.colorScheme.surfaceVariant),
+                contentAlignment = Alignment.Center
+            ) {
+                if (series.coverUrl.isNotBlank()) {
+                    AsyncImage(model = series.coverUrl, contentDescription = series.title, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
+                } else {
+                    Icon(Icons.Rounded.Movie, null, tint = MaterialTheme.colorScheme.primary)
+                }
+            }
+            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text(series.title, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(
+                    "${series.totalEpisodes} ep • ${series.unwatchedCount} unwatched • ${series.sourceType.badge}",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+            IconButton(onClick = onQuickPlay) {
+                Icon(Icons.Rounded.PlayArrow, contentDescription = "Resume", tint = MaterialTheme.colorScheme.primary)
+            }
+        }
+    }
+}
+
+@Composable
+private fun ContinueWatchingCard(
+    item: LibraryItem,
+    onClick: () -> Unit
+) {
+    GlassCard(
+        modifier = Modifier.width(196.dp),
+        contentPadding = PaddingValues(10.dp),
+        onClick = onClick
+    ) {
+        Text(item.title, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Spacer(Modifier.height(3.dp))
+        Text(
+            "${formatTimeCompact(item.lastPositionMs)} / ${formatTimeCompact(item.durationMs)}",
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+        Spacer(Modifier.height(8.dp))
+        LinearProgressIndicator(
+            progress = { item.progressFraction },
+            color = MaterialTheme.colorScheme.primary,
+            trackColor = MaterialTheme.colorScheme.surfaceVariant,
+            modifier = Modifier.fillMaxWidth().height(4.dp).clip(CircleShape)
+        )
+    }
+}
+
+@Composable
+private fun AddMediaDialog(
+    categories: List<String>,
+    defaultCategory: String,
+    onPickLocalFile: () -> Unit,
+    onDismiss: () -> Unit,
+    onAdd: (title: String, url: String, sourceType: MediaSourceType, mediaKind: MediaKind, category: String) -> Unit
+) {
+    var title by remember { mutableStateOf("") }
+    var url by remember { mutableStateOf("") }
+    var sourceType by remember { mutableStateOf(MediaSourceType.CLOUDFLARE_R2) }
+    var category by remember { mutableStateOf(defaultCategory) }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Add Media to Library") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                OutlinedButton(onClick = onPickLocalFile, modifier = Modifier.fillMaxWidth()) {
+                    Icon(Icons.Rounded.FolderOpen, null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Text("Pick Local Video / Audio File")
+                }
+                OutlinedTextField(
+                    value = title,
+                    onValueChange = { title = it },
+                    label = { Text("Filename or Title (auto-matches AniList)") },
+                    placeholder = { Text("[SubsPlease] Frieren - 01 (1080p).mkv") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth().testTag("add_media_title_input")
+                )
+                OutlinedTextField(
+                    value = url,
+                    onValueChange = { url = it },
+                    label = { Text("Stream URL (R2, S3, DO, B2, HTTP, Magnet)") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth().testTag("add_media_url_input")
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    listOf(
+                        MediaSourceType.CLOUDFLARE_R2,
+                        MediaSourceType.AWS_S3,
+                        MediaSourceType.DIGITALOCEAN_SPACES,
+                        MediaSourceType.BACKBLAZE_B2,
+                        MediaSourceType.CUSTOM_S3,
+                        MediaSourceType.WEBDAV_HTTP
+                    ).forEach { st ->
+                        FilterChip(selected = sourceType == st, onClick = { sourceType = st }, label = { Text(st.badge) })
+                    }
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    categories.forEach { cat ->
+                        FilterChip(selected = category == cat, onClick = { category = cat }, label = { Text(cat) })
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                enabled = url.isNotBlank(),
+                onClick = { onAdd(title, url, sourceType, MediaKind.VIDEO, category) },
+                modifier = Modifier.testTag("confirm_add_media_button")
+            ) { Text("Add") }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("Cancel") }
+        }
+    )
 }

@@ -1,142 +1,368 @@
 package com.example.data.local
 
 import android.content.Context
+import androidx.compose.runtime.Immutable
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.floatPreferencesKey
+import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.example.data.crypto.KuroCrypto
+import com.example.data.model.AssOverrideMode
+import com.example.data.model.AudioEqPreset
 import com.example.data.model.KuroThemePreset
+import com.example.data.model.LibrarySortOption
+import com.example.data.model.LibraryViewMode
+import com.example.data.model.LocalUserProfile
 import com.example.data.model.ServerConfig
+import com.example.data.model.SubtitleFontOption
 import com.example.data.model.SubtitleStyleConfig
 import com.example.data.model.TranscodeProfile
+import com.example.data.model.VideoAspectMode
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
+import java.util.UUID
 
-private val Context.kuroDataStore by preferencesDataStore(name = "kuro_settings")
+private val Context.kuroDataStore by preferencesDataStore(name = "kuro_media_prefs")
 
+@Immutable
 data class KuroLocalPrefs(
-    val displayName: String = "",
-    val guestId: String = "",
-    val themePreset: KuroThemePreset = KuroThemePreset.OBSIDIAN_VIOLET,
+    val themePreset: KuroThemePreset = KuroThemePreset.MINT_OBSIDIAN,
     val audioReactiveGlow: Boolean = true,
     val lowEndMode: Boolean = false,
     val hardwareAcceleration: Boolean = true,
+    val highRefreshRateEnabled: Boolean = true,
+    val autoRotateVideo: Boolean = true,
+    val hapticsEnabled: Boolean = true,
+    val backgroundAudioEnabled: Boolean = false,
+    val showStatsOverlay: Boolean = false,
+    val introSkipSeconds: Int = 85,
+    val audioDelayMs: Long = 0L,
+    val nightVolumeBoostPercent: Int = 100,
+    val audioEqPreset: AudioEqPreset = AudioEqPreset.FLAT,
+    val defaultAspectMode: VideoAspectMode = VideoAspectMode.ORIGINAL_FIT,
+    val libraryViewMode: LibraryViewMode = LibraryViewMode.GRID_2,
+    val librarySortOption: LibrarySortOption = LibrarySortOption.RECENTLY_WATCHED,
     val transcodeProfile: TranscodeProfile = TranscodeProfile.ORIGINAL,
     val subtitleStyle: SubtitleStyleConfig = SubtitleStyleConfig(),
-    val serverConfig: ServerConfig = ServerConfig()
+    val serverConfig: ServerConfig = ServerConfig(),
+    val profile: LocalUserProfile = LocalUserProfile(),
+    val setupWizardCompleted: Boolean = false,
+    val displayName: String = "Kuro Viewer"
 )
 
 class KuroPreferences(private val context: Context) {
 
     private object Keys {
-        val DISPLAY_NAME = stringPreferencesKey("user_display_name")
-        val GUEST_ID = stringPreferencesKey("guest_session_id")
-        val THEME_PRESET = stringPreferencesKey("theme_preset")
-        val AUDIO_REACTIVE = booleanPreferencesKey("audio_reactive_glow")
-        val LOW_END_MODE = booleanPreferencesKey("low_end_mode")
-        val HARDWARE_ACCEL = booleanPreferencesKey("hardware_accel")
-        val TRANSCODE_PROFILE = stringPreferencesKey("transcode_profile")
-        val SUB_FONT_SIZE = floatPreferencesKey("sub_font_size")
-        val SUB_COLOR = longPreferencesKey("sub_color")
-        val SUB_BG_OPACITY = floatPreferencesKey("sub_bg_opacity")
+        val THEME = stringPreferencesKey("theme_preset_v2")
+        val AUDIO_GLOW = booleanPreferencesKey("audio_reactive_glow")
+        val LOW_END = booleanPreferencesKey("low_end_mode")
+        val HW_ACCEL = booleanPreferencesKey("hardware_acceleration")
+        val HIGH_REFRESH_RATE = booleanPreferencesKey("high_refresh_rate_120hz")
+        val AUTO_ROTATE_VIDEO = booleanPreferencesKey("auto_rotate_video")
+        val HAPTICS_ENABLED = booleanPreferencesKey("haptics_enabled")
+        val BACKGROUND_AUDIO = booleanPreferencesKey("background_audio_enabled")
+        val SHOW_STATS = booleanPreferencesKey("show_stats_overlay")
+        val INTRO_SKIP_SEC = intPreferencesKey("intro_skip_seconds")
+        val AUDIO_DELAY_MS = longPreferencesKey("audio_delay_ms")
+        val VOLUME_BOOST_PCT = intPreferencesKey("night_volume_boost_pct")
+        val AUDIO_EQ_PRESET = stringPreferencesKey("audio_eq_preset")
+        val ASPECT_MODE = stringPreferencesKey("default_aspect_mode")
+        val LIBRARY_VIEW_MODE = stringPreferencesKey("library_view_mode")
+        val LIBRARY_SORT = stringPreferencesKey("library_sort_option")
+        val TRANSCODE = stringPreferencesKey("transcode_profile")
+
+        // Subtitle Studio keys
+        val SUB_ASS_OVERRIDE = stringPreferencesKey("sub_ass_override")
+        val SUB_FONT_OPTION = stringPreferencesKey("sub_font_option")
+        val SUB_SIZE = floatPreferencesKey("sub_size_sp")
+        val SUB_COLOR = longPreferencesKey("sub_color_argb")
         val SUB_OUTLINE = booleanPreferencesKey("sub_outline")
+        val SUB_OUTLINE_COLOR = longPreferencesKey("sub_outline_color_argb")
+        val SUB_OUTLINE_WIDTH = floatPreferencesKey("sub_outline_width_dp")
+        val SUB_SHADOW_DEPTH = floatPreferencesKey("sub_shadow_depth_dp")
+        val SUB_SHADOW_OPACITY = floatPreferencesKey("sub_shadow_opacity")
+        val SUB_BG_COLOR = longPreferencesKey("sub_bg_color_argb")
+        val SUB_BG_OPACITY = floatPreferencesKey("sub_bg_opacity")
         val SUB_BOLD = booleanPreferencesKey("sub_bold")
-        val SUB_BOTTOM_PAD = floatPreferencesKey("sub_bottom_pad")
-        val SUB_OFFSET_MS = longPreferencesKey("sub_offset_ms")
-        val R2_BASE_URL = stringPreferencesKey("r2_base_url")
-        val R2_WORKER_BASE_URL = stringPreferencesKey("r2_worker_base_url")
-        val VPS_BASE_URL = stringPreferencesKey("vps_base_url")
-        val P2P_BRIDGE_URL = stringPreferencesKey("p2p_bridge_url")
-        val ENCRYPTED_JWT = stringPreferencesKey("encrypted_jwt")
+        val SUB_BOTTOM_PAD = floatPreferencesKey("sub_bottom_pad_dp")
+        val SUB_TOP_PAD = floatPreferencesKey("sub_top_pad_dp")
+        val SUB_LINE_SPACING = floatPreferencesKey("sub_line_spacing")
+        val SUB_OFFSET = longPreferencesKey("sub_offset_ms")
+        val SUB_DUAL_ENABLED = booleanPreferencesKey("sub_dual_enabled")
+
+        // Legacy / Worker / VPS / P2P Server Config
+        val R2_URL = stringPreferencesKey("server_r2_url")
+        val R2_WORKER_URL = stringPreferencesKey("server_r2_worker_url")
+        val VPS_URL = stringPreferencesKey("server_vps_url")
+        val P2P_URL = stringPreferencesKey("server_p2p_url")
+        val JWT_ENC = stringPreferencesKey("server_jwt_encrypted")
+
+        // Account-free Local Profile & Setup Wizard
+        val PROFILE_ID = stringPreferencesKey("local_profile_id")
+        val PROFILE_USERNAME = stringPreferencesKey("local_profile_username")
+        val PROFILE_DISPLAY_NAME = stringPreferencesKey("display_name")
+        val PROFILE_BIO = stringPreferencesKey("local_profile_bio")
+        val PROFILE_AVATAR_URI = stringPreferencesKey("local_profile_avatar_uri")
+        val PROFILE_AVATAR_PRESET = intPreferencesKey("local_profile_avatar_preset")
+        val PROFILE_CREATED_AT = longPreferencesKey("local_profile_created_at")
+        val PROFILE_WATCH_TIME_MS = longPreferencesKey("local_profile_watch_time_ms")
+        val PROFILE_EPS_COMPLETED = intPreferencesKey("local_profile_eps_completed")
+        val PROFILE_STREAK_DAYS = intPreferencesKey("local_profile_streak_days")
+        val PROFILE_LAST_DAY_KEY = stringPreferencesKey("local_profile_last_day_key")
+        val SETUP_WIZARD_DONE = booleanPreferencesKey("setup_wizard_completed_v10002")
     }
 
     val prefsFlow: Flow<KuroLocalPrefs> = context.kuroDataStore.data.map { p ->
-        val decryptedJwt = p[Keys.ENCRYPTED_JWT]?.let { KuroCrypto.decryptSecretString(it) } ?: ""
+        val displayName = p[Keys.PROFILE_DISPLAY_NAME]?.takeIf { it.isNotBlank() } ?: "Kuro Viewer"
+        val username = p[Keys.PROFILE_USERNAME]?.takeIf { it.isNotBlank() }
+            ?: sanitizeUsername(displayName)
+        val profile = LocalUserProfile(
+            profileId = p[Keys.PROFILE_ID].orEmpty(),
+            username = username,
+            displayName = displayName,
+            bio = p[Keys.PROFILE_BIO] ?: "Watching in 120Hz Mint Obsidian",
+            avatarUri = p[Keys.PROFILE_AVATAR_URI].orEmpty(),
+            avatarPresetId = p[Keys.PROFILE_AVATAR_PRESET] ?: 0,
+            createdAtMs = p[Keys.PROFILE_CREATED_AT] ?: System.currentTimeMillis(),
+            totalWatchTimeMs = p[Keys.PROFILE_WATCH_TIME_MS] ?: 0L,
+            episodesCompleted = p[Keys.PROFILE_EPS_COMPLETED] ?: 0,
+            watchStreakDays = (p[Keys.PROFILE_STREAK_DAYS] ?: 1).coerceAtLeast(1),
+            lastWatchedDayKey = p[Keys.PROFILE_LAST_DAY_KEY].orEmpty()
+        )
         KuroLocalPrefs(
-            displayName = p[Keys.DISPLAY_NAME] ?: "",
-            guestId = p[Keys.GUEST_ID] ?: "",
-            themePreset = KuroThemePreset.fromRaw(p[Keys.THEME_PRESET]),
-            audioReactiveGlow = p[Keys.AUDIO_REACTIVE] ?: true,
-            lowEndMode = p[Keys.LOW_END_MODE] ?: false,
-            hardwareAcceleration = p[Keys.HARDWARE_ACCEL] ?: true,
-            transcodeProfile = TranscodeProfile.entries.firstOrNull {
-                it.id == p[Keys.TRANSCODE_PROFILE]
-            } ?: TranscodeProfile.ORIGINAL,
+            themePreset = KuroThemePreset.fromRaw(p[Keys.THEME]),
+            audioReactiveGlow = p[Keys.AUDIO_GLOW] ?: true,
+            lowEndMode = p[Keys.LOW_END] ?: false,
+            hardwareAcceleration = p[Keys.HW_ACCEL] ?: true,
+            highRefreshRateEnabled = p[Keys.HIGH_REFRESH_RATE] ?: true,
+            autoRotateVideo = p[Keys.AUTO_ROTATE_VIDEO] ?: true,
+            hapticsEnabled = p[Keys.HAPTICS_ENABLED] ?: true,
+            backgroundAudioEnabled = p[Keys.BACKGROUND_AUDIO] ?: false,
+            showStatsOverlay = p[Keys.SHOW_STATS] ?: false,
+            introSkipSeconds = (p[Keys.INTRO_SKIP_SEC] ?: 85).coerceIn(15, 180),
+            audioDelayMs = (p[Keys.AUDIO_DELAY_MS] ?: 0L).coerceIn(-5000L, 5000L),
+            nightVolumeBoostPercent = (p[Keys.VOLUME_BOOST_PCT] ?: 100).coerceIn(100, 200),
+            audioEqPreset = AudioEqPreset.fromRaw(p[Keys.AUDIO_EQ_PRESET]),
+            defaultAspectMode = VideoAspectMode.fromRaw(p[Keys.ASPECT_MODE]),
+            libraryViewMode = LibraryViewMode.entries.firstOrNull { it.name == p[Keys.LIBRARY_VIEW_MODE] }
+                ?: LibraryViewMode.GRID_2,
+            librarySortOption = LibrarySortOption.entries.firstOrNull { it.name == p[Keys.LIBRARY_SORT] }
+                ?: LibrarySortOption.RECENTLY_WATCHED,
+            transcodeProfile = TranscodeProfile.entries.firstOrNull { it.name == p[Keys.TRANSCODE] }
+                ?: TranscodeProfile.ORIGINAL,
             subtitleStyle = SubtitleStyleConfig(
-                fontSizeSp = p[Keys.SUB_FONT_SIZE] ?: 18f,
+                assOverrideMode = AssOverrideMode.fromRaw(p[Keys.SUB_ASS_OVERRIDE]),
+                fontOption = SubtitleFontOption.fromRaw(p[Keys.SUB_FONT_OPTION]),
+                fontSizeSp = (p[Keys.SUB_SIZE] ?: 19f).coerceIn(12f, 44f),
                 textColorArgb = p[Keys.SUB_COLOR] ?: 0xFFFFFFFF,
-                backgroundOpacity = p[Keys.SUB_BG_OPACITY] ?: 0.55f,
                 outlineEnabled = p[Keys.SUB_OUTLINE] ?: true,
+                outlineColorArgb = p[Keys.SUB_OUTLINE_COLOR] ?: 0xFF000000,
+                outlineWidthDp = (p[Keys.SUB_OUTLINE_WIDTH] ?: 2.0f).coerceIn(0f, 6f),
+                shadowDepthDp = (p[Keys.SUB_SHADOW_DEPTH] ?: 2.0f).coerceIn(0f, 6f),
+                shadowOpacity = (p[Keys.SUB_SHADOW_OPACITY] ?: 0.75f).coerceIn(0f, 1f),
+                backgroundColorArgb = p[Keys.SUB_BG_COLOR] ?: 0xFF000000,
+                backgroundOpacity = (p[Keys.SUB_BG_OPACITY] ?: 0.0f).coerceIn(0f, 0.95f),
                 boldText = p[Keys.SUB_BOLD] ?: false,
-                bottomPaddingDp = p[Keys.SUB_BOTTOM_PAD] ?: 36f,
-                syncOffsetMs = p[Keys.SUB_OFFSET_MS] ?: 0L
+                bottomPaddingDp = (p[Keys.SUB_BOTTOM_PAD] ?: 28f).coerceIn(4f, 120f),
+                topPaddingDp = (p[Keys.SUB_TOP_PAD] ?: 20f).coerceIn(4f, 120f),
+                lineSpacingMultiplier = (p[Keys.SUB_LINE_SPACING] ?: 1.12f).coerceIn(0.9f, 1.8f),
+                syncOffsetMs = (p[Keys.SUB_OFFSET] ?: 0L).coerceIn(-15_000L, 15_000L),
+                dualSubtitleEnabled = p[Keys.SUB_DUAL_ENABLED] ?: false
             ),
             serverConfig = ServerConfig(
-                r2BaseUrl = p[Keys.R2_BASE_URL] ?: "",
-                r2WorkerBaseUrl = p[Keys.R2_WORKER_BASE_URL] ?: "",
-                vpsBaseUrl = p[Keys.VPS_BASE_URL] ?: "",
-                p2pBridgeUrl = p[Keys.P2P_BRIDGE_URL] ?: "",
-                jwtToken = decryptedJwt
-            )
+                r2BaseUrl = p[Keys.R2_URL].orEmpty(),
+                r2WorkerBaseUrl = p[Keys.R2_WORKER_URL].orEmpty(),
+                vpsBaseUrl = p[Keys.VPS_URL].orEmpty(),
+                p2pBridgeUrl = p[Keys.P2P_URL].orEmpty(),
+                jwtToken = KuroCrypto.decryptSecretString(p[Keys.JWT_ENC].orEmpty())
+            ),
+            profile = profile,
+            setupWizardCompleted = p[Keys.SETUP_WIZARD_DONE] ?: false,
+            displayName = displayName
         )
     }
 
-    suspend fun setDisplayName(name: String) {
-        context.kuroDataStore.edit { it[Keys.DISPLAY_NAME] = name.trim().take(80) }
+    suspend fun getOrCreateProfileId(): String {
+        val current = context.kuroDataStore.data.first()[Keys.PROFILE_ID]
+        if (!current.isNullOrBlank() && current.matches(Regex("^(kuro|guest)_[a-zA-Z0-9_\\-]{6,48}$"))) {
+            return current
+        }
+        val generated = "kuro_${UUID.randomUUID().toString().replace("-", "").take(16)}"
+        val now = System.currentTimeMillis()
+        context.kuroDataStore.edit {
+            it[Keys.PROFILE_ID] = generated
+            if (it[Keys.PROFILE_CREATED_AT] == null) {
+                it[Keys.PROFILE_CREATED_AT] = now
+            }
+        }
+        return generated
     }
 
-    suspend fun saveGuestSession(guestId: String, displayName: String) {
+    suspend fun saveLocalProfile(
+        username: String,
+        displayName: String,
+        bio: String,
+        avatarUri: String,
+        avatarPresetId: Int
+    ) {
+        val safeUser = sanitizeUsername(username)
+        val safeDisplay = displayName.trim().ifBlank { safeUser }.take(48)
+        val safeBio = bio.trim().take(140)
         context.kuroDataStore.edit {
-            it[Keys.GUEST_ID] = guestId.trim()
-            it[Keys.DISPLAY_NAME] = displayName.trim().take(80)
+            it[Keys.PROFILE_USERNAME] = safeUser
+            it[Keys.PROFILE_DISPLAY_NAME] = safeDisplay
+            it[Keys.PROFILE_BIO] = safeBio
+            it[Keys.PROFILE_AVATAR_URI] = avatarUri.trim().take(512)
+            it[Keys.PROFILE_AVATAR_PRESET] = avatarPresetId.coerceIn(0, 7)
         }
     }
 
+    suspend fun recordWatchAnalytics(deltaWatchMs: Long, completedEpisode: Boolean, dayKey: String) {
+        context.kuroDataStore.edit { p ->
+            val curMs = p[Keys.PROFILE_WATCH_TIME_MS] ?: 0L
+            p[Keys.PROFILE_WATCH_TIME_MS] = (curMs + deltaWatchMs.coerceAtLeast(0L)).coerceAtLeast(0L)
+            if (completedEpisode) {
+                p[Keys.PROFILE_EPS_COMPLETED] = (p[Keys.PROFILE_EPS_COMPLETED] ?: 0) + 1
+            }
+            val prevDay = p[Keys.PROFILE_LAST_DAY_KEY].orEmpty()
+            if (prevDay != dayKey) {
+                val curStreak = p[Keys.PROFILE_STREAK_DAYS] ?: 0
+                p[Keys.PROFILE_STREAK_DAYS] = (curStreak + 1).coerceAtLeast(1)
+                p[Keys.PROFILE_LAST_DAY_KEY] = dayKey
+            }
+        }
+    }
+
+    suspend fun setSetupWizardCompleted(completed: Boolean) {
+        context.kuroDataStore.edit { it[Keys.SETUP_WIZARD_DONE] = completed }
+    }
+
     suspend fun setThemePreset(preset: KuroThemePreset) {
-        context.kuroDataStore.edit { it[Keys.THEME_PRESET] = preset.name }
+        context.kuroDataStore.edit { it[Keys.THEME] = preset.name }
     }
 
     suspend fun setAudioReactiveGlow(enabled: Boolean) {
-        context.kuroDataStore.edit { it[Keys.AUDIO_REACTIVE] = enabled }
+        context.kuroDataStore.edit { it[Keys.AUDIO_GLOW] = enabled }
     }
 
     suspend fun setLowEndMode(enabled: Boolean) {
-        context.kuroDataStore.edit { it[Keys.LOW_END_MODE] = enabled }
+        context.kuroDataStore.edit { it[Keys.LOW_END] = enabled }
     }
 
     suspend fun setHardwareAcceleration(enabled: Boolean) {
-        context.kuroDataStore.edit { it[Keys.HARDWARE_ACCEL] = enabled }
+        context.kuroDataStore.edit { it[Keys.HW_ACCEL] = enabled }
+    }
+
+    suspend fun setHighRefreshRateEnabled(enabled: Boolean) {
+        context.kuroDataStore.edit { it[Keys.HIGH_REFRESH_RATE] = enabled }
+    }
+
+    suspend fun setAutoRotateVideo(enabled: Boolean) {
+        context.kuroDataStore.edit { it[Keys.AUTO_ROTATE_VIDEO] = enabled }
+    }
+
+    suspend fun setHapticsEnabled(enabled: Boolean) {
+        context.kuroDataStore.edit { it[Keys.HAPTICS_ENABLED] = enabled }
+    }
+
+    suspend fun setBackgroundAudioEnabled(enabled: Boolean) {
+        context.kuroDataStore.edit { it[Keys.BACKGROUND_AUDIO] = enabled }
+    }
+
+    suspend fun setShowStatsOverlay(enabled: Boolean) {
+        context.kuroDataStore.edit { it[Keys.SHOW_STATS] = enabled }
+    }
+
+    suspend fun setIntroSkipSeconds(seconds: Int) {
+        context.kuroDataStore.edit { it[Keys.INTRO_SKIP_SEC] = seconds.coerceIn(15, 180) }
+    }
+
+    suspend fun setAudioDelayMs(delayMs: Long) {
+        context.kuroDataStore.edit { it[Keys.AUDIO_DELAY_MS] = delayMs.coerceIn(-5000L, 5000L) }
+    }
+
+    suspend fun setNightVolumeBoostPercent(percent: Int) {
+        context.kuroDataStore.edit { it[Keys.VOLUME_BOOST_PCT] = percent.coerceIn(100, 200) }
+    }
+
+    suspend fun setAudioEqPreset(preset: AudioEqPreset) {
+        context.kuroDataStore.edit { it[Keys.AUDIO_EQ_PRESET] = preset.name }
+    }
+
+    suspend fun setDefaultAspectMode(mode: VideoAspectMode) {
+        context.kuroDataStore.edit { it[Keys.ASPECT_MODE] = mode.name }
+    }
+
+    suspend fun setLibraryViewMode(mode: LibraryViewMode) {
+        context.kuroDataStore.edit { it[Keys.LIBRARY_VIEW_MODE] = mode.name }
+    }
+
+    suspend fun setLibrarySortOption(sort: LibrarySortOption) {
+        context.kuroDataStore.edit { it[Keys.LIBRARY_SORT] = sort.name }
     }
 
     suspend fun setTranscodeProfile(profile: TranscodeProfile) {
-        context.kuroDataStore.edit { it[Keys.TRANSCODE_PROFILE] = profile.id }
+        context.kuroDataStore.edit { it[Keys.TRANSCODE] = profile.name }
+    }
+
+    suspend fun setDisplayName(name: String) {
+        val clean = name.trim().take(48)
+        if (clean.isEmpty()) return
+        context.kuroDataStore.edit { it[Keys.PROFILE_DISPLAY_NAME] = clean }
     }
 
     suspend fun saveSubtitleStyle(style: SubtitleStyleConfig) {
         context.kuroDataStore.edit {
-            it[Keys.SUB_FONT_SIZE] = style.fontSizeSp.coerceIn(12f, 40f)
+            it[Keys.SUB_ASS_OVERRIDE] = style.assOverrideMode.name
+            it[Keys.SUB_FONT_OPTION] = style.fontOption.name
+            it[Keys.SUB_SIZE] = style.fontSizeSp.coerceIn(12f, 44f)
             it[Keys.SUB_COLOR] = style.textColorArgb
-            it[Keys.SUB_BG_OPACITY] = style.backgroundOpacity.coerceIn(0f, 1f)
             it[Keys.SUB_OUTLINE] = style.outlineEnabled
+            it[Keys.SUB_OUTLINE_COLOR] = style.outlineColorArgb
+            it[Keys.SUB_OUTLINE_WIDTH] = style.outlineWidthDp.coerceIn(0f, 6f)
+            it[Keys.SUB_SHADOW_DEPTH] = style.shadowDepthDp.coerceIn(0f, 6f)
+            it[Keys.SUB_SHADOW_OPACITY] = style.shadowOpacity.coerceIn(0f, 1f)
+            it[Keys.SUB_BG_COLOR] = style.backgroundColorArgb
+            it[Keys.SUB_BG_OPACITY] = style.backgroundOpacity.coerceIn(0f, 0.95f)
             it[Keys.SUB_BOLD] = style.boldText
-            it[Keys.SUB_BOTTOM_PAD] = style.bottomPaddingDp.coerceIn(8f, 120f)
-            it[Keys.SUB_OFFSET_MS] = style.syncOffsetMs.coerceIn(-15000L, 15000L)
+            it[Keys.SUB_BOTTOM_PAD] = style.bottomPaddingDp.coerceIn(4f, 120f)
+            it[Keys.SUB_TOP_PAD] = style.topPaddingDp.coerceIn(4f, 120f)
+            it[Keys.SUB_LINE_SPACING] = style.lineSpacingMultiplier.coerceIn(0.9f, 1.8f)
+            it[Keys.SUB_OFFSET] = style.syncOffsetMs.coerceIn(-15_000L, 15_000L)
+            it[Keys.SUB_DUAL_ENABLED] = style.dualSubtitleEnabled
         }
     }
 
     suspend fun saveServerConfig(config: ServerConfig) {
-        val encJwt = if (config.jwtToken.isNotBlank()) {
-            KuroCrypto.encryptSecretString(config.jwtToken.trim())
-        } else ""
+        val encJwt = KuroCrypto.encryptSecretString(config.jwtToken.trim())
         context.kuroDataStore.edit {
-            it[Keys.R2_BASE_URL] = config.r2BaseUrl.trim()
-            it[Keys.R2_WORKER_BASE_URL] = config.r2WorkerBaseUrl.trim().trimEnd('/')
-            it[Keys.VPS_BASE_URL] = config.vpsBaseUrl.trim()
-            it[Keys.P2P_BRIDGE_URL] = config.p2pBridgeUrl.trim()
-            it[Keys.ENCRYPTED_JWT] = encJwt
+            it[Keys.R2_URL] = config.r2BaseUrl.trim()
+            it[Keys.R2_WORKER_URL] = config.r2WorkerBaseUrl.trim()
+            it[Keys.VPS_URL] = config.vpsBaseUrl.trim()
+            it[Keys.P2P_URL] = config.p2pBridgeUrl.trim()
+            it[Keys.JWT_ENC] = encJwt
+        }
+    }
+
+    companion object {
+        fun sanitizeUsername(raw: String): String {
+            val cleaned = raw.trim()
+                .trimStart('@')
+                .lowercase()
+                .replace(Regex("[^a-z0-9_\\.]"), "_")
+                .replace(Regex("_+"), "_")
+                .trim('_')
+                .take(24)
+            return if (cleaned.length >= 3) cleaned else "kuro_viewer"
+        }
+
+        fun isValidUsername(raw: String): Boolean {
+            val trimmed = raw.trim().trimStart('@')
+            return trimmed.matches(Regex("^[a-zA-Z0-9_\\.]{3,24}$"))
         }
     }
 }

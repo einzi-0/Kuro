@@ -1,12 +1,9 @@
 package com.example.data.network
 
-import com.google.firebase.Firebase
-import com.google.firebase.auth.auth
 import com.squareup.moshi.JsonClass
 import com.squareup.moshi.Moshi
 import com.squareup.moshi.kotlin.reflect.KotlinJsonAdapterFactory
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.tasks.await
 import kotlinx.coroutines.withContext
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
@@ -157,9 +154,8 @@ interface R2WorkerGateway {
 }
 
 /**
- * Authenticates requests to the Kuro Cloudflare Worker using the signed-in user's
- * Firebase Auth ID token (`Authorization: Bearer <idToken>`).
- * Never stores or transmits R2 secret keys on Android.
+ * Optional Cloudflare Worker gateway for teams preferring Worker-mediated R2 uploads.
+ * Works cleanly with Kuro's account-free profile identity (no Google Sign-In required).
  */
 class R2WorkerApi(
     private val httpClient: OkHttpClient = OkHttpClient.Builder()
@@ -168,19 +164,12 @@ class R2WorkerApi(
         .writeTimeout(30, TimeUnit.SECONDS)
         .build(),
     private val guestIdProvider: () -> String = { "" },
-    private val tokenProvider: suspend (forceRefresh: Boolean) -> String = { forceRefresh ->
-        val user = Firebase.auth.currentUser
-        if (user != null) {
-            val result = user.getIdToken(forceRefresh).await()
-            result.token?.takeIf { it.isNotBlank() }
-                ?: throw R2WorkerHttpException(401, "TOKEN_UNAVAILABLE", "Unable to acquire Firebase ID token.")
+    private val tokenProvider: suspend (forceRefresh: Boolean) -> String = { _ ->
+        val actorId = guestIdProvider().trim()
+        if (actorId.isNotBlank()) {
+            "GUEST:$actorId"
         } else {
-            val guestId = guestIdProvider().trim()
-            if (guestId.startsWith("guest_")) {
-                "GUEST:$guestId"
-            } else {
-                throw R2WorkerHttpException(401, "NOT_SIGNED_IN", "Sign in with Google or join a room with a guest display name first.")
-            }
+            throw R2WorkerHttpException(401, "PROFILE_REQUIRED", "Create your Kuro profile first, or configure an in-app S3/R2 storage profile.")
         }
     }
 ) : R2WorkerGateway {

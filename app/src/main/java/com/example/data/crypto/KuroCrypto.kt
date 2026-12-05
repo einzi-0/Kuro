@@ -21,7 +21,9 @@ import javax.crypto.spec.SecretKeySpec
  * Provides:
  * 1. End-to-End Encryption (AES-256-GCM + PBKDF2-HMAC-SHA256) for Watch Party chat messages.
  * 2. Android Keystore hardware-backed AES-256-GCM encryption for offline vault media files
- *    and locally stored VPS/R2 JWT tokens.
+ *    and locally stored S3/R2/Spaces/B2/MinIO access keys & JWT tokens.
+ * 3. Passphrase-protected portable AES-256-GCM backup/restore envelopes for migrating profiles
+ *    and encrypted storage configurations across devices.
  */
 object KuroCrypto {
     private const val ANDROID_KEYSTORE = "AndroidKeyStore"
@@ -29,17 +31,19 @@ object KuroCrypto {
     private const val GCM_TAG_BITS = 128
     private const val GCM_IV_BYTES = 12
     private const val PBKDF2_ITERATIONS = 16000
+    private const val BACKUP_PBKDF2_ITERATIONS = 32000
+    private const val BACKUP_PREFIX = "KURO_BAK_V1"
     private val secureRandom = SecureRandom()
 
     fun generateRandomSaltB64(): String {
         val bytes = ByteArray(16)
         secureRandom.nextBytes(bytes)
-        return Base64.encodeToString(bytes, Base64.NO_WRAP)
+        return encodeBase64(bytes)
     }
 
     fun deriveRoomKey(roomCode: String, passphrase: String, saltB64: String): SecretKey {
         val salt = try {
-            Base64.decode(saltB64, Base64.DEFAULT)
+            decodeBase64(saltB64)
         } catch (_: Exception) {
             saltB64.toByteArray(Charsets.UTF_8)
         }
@@ -56,14 +60,13 @@ object KuroCrypto {
         val cipher = Cipher.getInstance("AES/GCM/NoPadding")
         cipher.init(Cipher.ENCRYPT_MODE, key, GCMParameterSpec(GCM_TAG_BITS, iv))
         val ciphertext = cipher.doFinal(plaintext.toByteArray(Charsets.UTF_8))
-        return Base64.encodeToString(ciphertext, Base64.NO_WRAP) to
-            Base64.encodeToString(iv, Base64.NO_WRAP)
+        return encodeBase64(ciphertext) to encodeBase64(iv)
     }
 
     fun decryptChatMessage(ciphertextB64: String, ivB64: String, key: SecretKey): Result<String> {
         return try {
-            val ciphertext = Base64.decode(ciphertextB64, Base64.DEFAULT)
-            val iv = Base64.decode(ivB64, Base64.DEFAULT)
+            val ciphertext = decodeBase64(ciphertextB64)
+            val iv = decodeBase64(ivB64)
             val cipher = Cipher.getInstance("AES/GCM/NoPadding")
             cipher.init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(GCM_TAG_BITS, iv))
             val plainBytes = cipher.doFinal(ciphertext)
@@ -71,6 +74,46 @@ object KuroCrypto {
         } catch (e: Exception) {
             Result.failure(e)
         }
+    }
+
+    /**
+     * Encrypts a JSON backup bundle with a user-chosen passphrase (AES-256-GCM + PBKDF2-SHA256).
+     * Pure JCA + Base64 fallback so unit tests run cleanly on JVM without Android Keystore.
+     */
+    fun encryptBackupPayload(plaintextJson: String, passphrase: String): Result<String> {
+        return runCatching {
+            require(passphrase.length >= 4) { "Passphrase must be at least 4 characters." }
+            val salt = ByteArray(16).also { secureRandom.nextBytes(it) }
+            val iv = ByteArray(GCM_IV_BYTES).also { secureRandom.nextBytes(it) }
+            val key = deriveBackupKey(passphrase, salt)
+            val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+            cipher.init(Cipher.ENCRYPT_MODE, key, GCMParameterSpec(GCM_TAG_BITS, iv))
+            val encrypted = cipher.doFinal(plaintextJson.toByteArray(Charsets.UTF_8))
+            "$BACKUP_PREFIX:${encodeBase64(salt)}:${encodeBase64(iv)}:${encodeBase64(encrypted)}"
+        }
+    }
+
+    fun decryptBackupPayload(envelope: String, passphrase: String): Result<String> {
+        return runCatching {
+            val parts = envelope.trim().split(":")
+            require(parts.size == 4 && parts[0] == BACKUP_PREFIX) {
+                "Invalid Kuro backup format."
+            }
+            require(passphrase.isNotEmpty()) { "Enter your backup passphrase." }
+            val salt = decodeBase64(parts[1])
+            val iv = decodeBase64(parts[2])
+            val ciphertext = decodeBase64(parts[3])
+            val key = deriveBackupKey(passphrase, salt)
+            val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+            cipher.init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(GCM_TAG_BITS, iv))
+            String(cipher.doFinal(ciphertext), Charsets.UTF_8)
+        }
+    }
+
+    private fun deriveBackupKey(passphrase: String, salt: ByteArray): SecretKey {
+        val spec = PBEKeySpec(passphrase.toCharArray(), salt, BACKUP_PBKDF2_ITERATIONS, 256)
+        val factory = SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256")
+        return SecretKeySpec(factory.generateSecret(spec).encoded, "AES")
     }
 
     private fun getOrCreateVaultMasterKey(): SecretKey {
@@ -99,7 +142,7 @@ object KuroCrypto {
             cipher.init(Cipher.ENCRYPT_MODE, key)
             val iv = cipher.iv
             val encrypted = cipher.doFinal(plain.toByteArray(Charsets.UTF_8))
-            "${Base64.encodeToString(iv, Base64.NO_WRAP)}:${Base64.encodeToString(encrypted, Base64.NO_WRAP)}"
+            "${encodeBase64(iv)}:${encodeBase64(encrypted)}"
         } catch (_: Exception) {
             ""
         }
@@ -109,8 +152,8 @@ object KuroCrypto {
         if (payload.isEmpty() || !payload.contains(":")) return ""
         return try {
             val parts = payload.split(":", limit = 2)
-            val iv = Base64.decode(parts[0], Base64.DEFAULT)
-            val ciphertext = Base64.decode(parts[1], Base64.DEFAULT)
+            val iv = decodeBase64(parts[0])
+            val ciphertext = decodeBase64(parts[1])
             val key = getOrCreateVaultMasterKey()
             val cipher = Cipher.getInstance("AES/GCM/NoPadding")
             cipher.init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(GCM_TAG_BITS, iv))
@@ -124,15 +167,27 @@ object KuroCrypto {
         val key = getOrCreateVaultMasterKey()
         val cipher = Cipher.getInstance("AES/GCM/NoPadding")
         cipher.init(Cipher.ENCRYPT_MODE, key)
-        val ivB64 = Base64.encodeToString(cipher.iv, Base64.NO_WRAP)
+        val ivB64 = encodeBase64(cipher.iv)
         return CipherOutputStream(targetOutput, cipher) to ivB64
     }
 
     fun createVaultDecryptStream(sourceInput: InputStream, ivB64: String): CipherInputStream {
         val key = getOrCreateVaultMasterKey()
-        val iv = Base64.decode(ivB64, Base64.DEFAULT)
+        val iv = decodeBase64(ivB64)
         val cipher = Cipher.getInstance("AES/GCM/NoPadding")
         cipher.init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(GCM_TAG_BITS, iv))
         return CipherInputStream(sourceInput, cipher)
+    }
+
+    private fun encodeBase64(bytes: ByteArray): String = try {
+        Base64.encodeToString(bytes, Base64.NO_WRAP)
+    } catch (_: Throwable) {
+        java.util.Base64.getEncoder().encodeToString(bytes)
+    }
+
+    private fun decodeBase64(text: String): ByteArray = try {
+        Base64.decode(text, Base64.DEFAULT)
+    } catch (_: Throwable) {
+        java.util.Base64.getDecoder().decode(text.trim())
     }
 }

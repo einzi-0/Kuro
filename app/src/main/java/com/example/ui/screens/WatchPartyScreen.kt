@@ -1,17 +1,13 @@
 package com.example.ui.screens
 
-import android.Manifest
-import android.content.pm.PackageManager
+import android.content.Intent
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.core.Spring
-import androidx.compose.animation.core.animateDpAsState
-import androidx.compose.animation.core.spring
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.Image
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -25,37 +21,40 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.LazyRow
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ExitToApp
 import androidx.compose.material.icons.automirrored.rounded.Send
-import androidx.compose.material.icons.rounded.CallEnd
-import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.CloudUpload
 import androidx.compose.material.icons.rounded.ContentCopy
-import androidx.compose.material.icons.rounded.GroupAdd
-import androidx.compose.material.icons.rounded.Headphones
+import androidx.compose.material.icons.rounded.FolderOpen
+import androidx.compose.material.icons.rounded.Groups
+import androidx.compose.material.icons.rounded.Headset
 import androidx.compose.material.icons.rounded.HeadsetOff
-import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.MicOff
-import androidx.compose.material.icons.rounded.Movie
-import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
-import androidx.compose.material.icons.rounded.RecordVoiceOver
+import androidx.compose.material.icons.rounded.QrCode2
+import androidx.compose.material.icons.rounded.Share
+import androidx.compose.material.icons.rounded.Sync
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -63,34 +62,22 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.AnnotatedString
-import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import coil.compose.AsyncImage
-import com.example.R
-import com.example.data.model.LibraryItem
-import com.example.data.model.ParticipantMatchStatus
-import com.example.data.model.UiState
-import com.example.data.model.VoiceParticipant
-import com.example.data.model.WatchRoom
-import com.example.data.model.WatchRoomMediaSource
+import com.example.data.model.R2UploadPhase
+import com.example.data.model.StorageProfile
 import com.example.data.model.WatchRoomMode
-import com.example.ui.components.AudioSpectrumBars
-import com.example.ui.components.DirectPlaybackSyncCard
 import com.example.ui.components.GlassCard
-import com.example.ui.components.GlassTagPill
-import com.example.ui.components.R2UploadProgressCard
+import com.example.ui.components.ReactionEmojis
 import com.example.viewmodel.KuroViewModel
-import kotlinx.coroutines.delay
 
 @Composable
 fun WatchPartyScreen(
@@ -98,751 +85,470 @@ fun WatchPartyScreen(
     onOpenFullscreenPlayer: () -> Unit
 ) {
     val context = LocalContext.current
-    val clipboardManager = LocalClipboardManager.current
+    val clipboard = LocalClipboardManager.current
     val activeRoom by viewModel.activeRoom.collectAsStateWithLifecycle()
-    val myRoomsState by viewModel.myRoomsState.collectAsStateWithLifecycle()
-    val libraryState by viewModel.libraryState.collectAsStateWithLifecycle()
     val chatMessages by viewModel.chatMessages.collectAsStateWithLifecycle()
     val voiceParticipants by viewModel.voiceParticipants.collectAsStateWithLifecycle()
     val roomParticipants by viewModel.roomParticipants.collectAsStateWithLifecycle()
-    val localDirectFingerprint by viewModel.localDirectFingerprint.collectAsStateWithLifecycle()
-    val localMatchEvaluation by viewModel.localMatchEvaluation.collectAsStateWithLifecycle()
-    val isFingerprintingLocalFile by viewModel.isFingerprintingLocalFile.collectAsStateWithLifecycle()
-    val syncHealthStatus by viewModel.syncHealthStatus.collectAsStateWithLifecycle()
-    val syncDriftMs by viewModel.syncDriftMs.collectAsStateWithLifecycle()
-    val playerSnap by viewModel.playerState.collectAsStateWithLifecycle()
-    val r2UploadState by viewModel.r2UploadState.collectAsStateWithLifecycle()
-    val prefs by viewModel.prefs.collectAsStateWithLifecycle()
+    val uploadState by viewModel.r2UploadState.collectAsStateWithLifecycle()
+    val storageProfiles by viewModel.storageProfiles.collectAsStateWithLifecycle()
+    val voiceJoined by viewModel.voiceJoined.collectAsStateWithLifecycle()
+    val voiceMuted by viewModel.voiceMuted.collectAsStateWithLifecycle()
+    val voiceDeafened by viewModel.voiceDeafened.collectAsStateWithLifecycle()
+    val directMatch by viewModel.directMatchEvaluation.collectAsStateWithLifecycle()
 
-    val isInVoice by viewModel.voiceController.isInVoice.collectAsStateWithLifecycle()
-    val isMuted by viewModel.voiceController.isMuted.collectAsStateWithLifecycle()
-    val isDeafened by viewModel.voiceController.isDeafened.collectAsStateWithLifecycle()
-
-    var roomTitleInput by remember { mutableStateOf("") }
-    var selectedMode by remember { mutableStateOf(WatchRoomMode.CINEMA) }
-    var joinCodeInput by remember { mutableStateOf("") }
-    var passphraseInput by remember { mutableStateOf("") }
-    var chatDraft by remember { mutableStateOf("") }
-    var copiedRoomCode by remember { mutableStateOf(false) }
-
-    LaunchedEffect(copiedRoomCode) {
-        if (copiedRoomCode) {
-            delay(1800L)
-            copiedRoomCode = false
-        }
+    var roomTitle by remember { mutableStateOf("") }
+    var mediaUrl by remember { mutableStateOf("") }
+    var passphrase by remember { mutableStateOf("") }
+    var joinCode by remember { mutableStateOf("") }
+    var roomMode by remember { mutableStateOf(WatchRoomMode.CINEMA) }
+    var selectedUploadProfile by remember(storageProfiles) {
+        mutableStateOf(storageProfiles.firstOrNull { it.isDefault } ?: storageProfiles.firstOrNull())
     }
+    var showQrInviteDialog by remember { mutableStateOf(false) }
 
-    val micPermissionLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.RequestPermission()
-    ) { granted ->
-        viewModel.joinVoiceChannel(hasMicPermission = granted)
-    }
-
-    val localVideoPickerLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.OpenDocument()
-    ) { uri ->
+    val cloudUploadPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) {
-            viewModel.startLocalVideoUploadToRoom(uri)
+            viewModel.uploadWatchPartyVideo(uri, selectedUploadProfile)
         }
     }
-
-    val directSyncFilePickerLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.OpenDocument()
-    ) { uri ->
+    val localDirectPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) {
-            viewModel.selectLocalFileForDirectSync(uri)
+            viewModel.selectLocalVideoForDirectSync(uri)
         }
     }
 
-    val libraryItems = (libraryState as? UiState.Success)?.data.orEmpty()
-
-    LazyColumn(
+    Column(
         modifier = Modifier
             .fillMaxSize()
-            .statusBarsPadding(),
-        contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 12.dp, bottom = 124.dp),
-        verticalArrangement = Arrangement.spacedBy(18.dp)
+            .statusBarsPadding()
+            .verticalScroll(rememberScrollState())
+            .padding(horizontal = 20.dp, vertical = 12.dp)
+            .testTag("watch_party_screen_root"),
+        verticalArrangement = Arrangement.spacedBy(16.dp)
     ) {
-        item {
-            Column {
+        Text(
+            text = "Watch Party",
+            style = MaterialTheme.typography.headlineMedium,
+            fontWeight = FontWeight.Bold
+        )
+
+        val room = activeRoom
+        if (room == null) {
+            // Join Existing Room Card
+            GlassCard(modifier = Modifier.fillMaxWidth(), contentPadding = PaddingValues(16.dp)) {
+                Text("Join with Room Code", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
                 Text(
-                    text = "Watch Parties & Voice",
-                    style = MaterialTheme.typography.headlineLarge,
-                    color = MaterialTheme.colorScheme.onBackground
-                )
-                Text(
-                    text = "Real-time Cinema sync, Collaborative Listening Rooms, E2EE Chat & Voice",
-                    style = MaterialTheme.typography.bodyMedium,
+                    "Joining as ${viewModel.activeDisplayLabel()} — zero sign-in required.",
+                    style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
+                Spacer(Modifier.height(10.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
+                    OutlinedTextField(
+                        value = joinCode,
+                        onValueChange = { joinCode = it.uppercase().take(10) },
+                        label = { Text("Room Code") },
+                        placeholder = { Text("ABC123") },
+                        singleLine = true,
+                        modifier = Modifier.weight(1f).testTag("join_room_code_input")
+                    )
+                    Button(
+                        enabled = joinCode.trim().length >= 4,
+                        onClick = { viewModel.joinWatchRoom(joinCode, passphrase) },
+                        modifier = Modifier.testTag("join_room_button")
+                    ) {
+                        Text("Join")
+                    }
+                }
             }
-        }
 
-        if (activeRoom != null) {
-            val room = activeRoom!!
-            val isListeningRoom = room.mode == WatchRoomMode.LISTENING.name
-
-            // Active Room Stage Card
-            item {
-                GlassCard(
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(30.dp),
-                    contentPadding = PaddingValues(18.dp)
+            // Create New Room Card
+            GlassCard(modifier = Modifier.fillMaxWidth(), contentPadding = PaddingValues(16.dp)) {
+                Text("Host a New Party", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                Spacer(Modifier.height(10.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    WatchRoomMode.entries.forEach { mode ->
+                        FilterChip(
+                            selected = roomMode == mode,
+                            onClick = { roomMode = mode },
+                            label = { Text(mode.label) }
+                        )
+                    }
+                }
+                Spacer(Modifier.height(10.dp))
+                OutlinedTextField(
+                    value = roomTitle,
+                    onValueChange = { roomTitle = it },
+                    label = { Text("Party Title") },
+                    placeholder = { Text("Friday Anime Night") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth().testTag("create_room_title_input")
+                )
+                Spacer(Modifier.height(8.dp))
+                OutlinedTextField(
+                    value = mediaUrl,
+                    onValueChange = { mediaUrl = it },
+                    label = { Text("Optional Direct Stream URL (or upload after creating)") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Spacer(Modifier.height(8.dp))
+                OutlinedTextField(
+                    value = passphrase,
+                    onValueChange = { passphrase = it },
+                    label = { Text("Optional E2EE Chat Passphrase") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Spacer(Modifier.height(12.dp))
+                Button(
+                    onClick = {
+                        viewModel.createWatchRoom(
+                            title = roomTitle,
+                            mode = roomMode,
+                            mediaUrl = mediaUrl,
+                            mediaTitle = roomTitle,
+                            coverUrl = "",
+                            passphrase = passphrase
+                        )
+                    },
+                    modifier = Modifier.fillMaxWidth().testTag("create_room_button")
                 ) {
-                    Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Row(
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    GlassTagPill("CODE: ${room.roomCode}")
-                                    IconButton(
-                                        onClick = {
-                                            clipboardManager.setText(AnnotatedString(room.roomCode))
-                                            copiedRoomCode = true
-                                        },
-                                        modifier = Modifier
-                                            .size(32.dp)
-                                            .clip(CircleShape)
-                                            .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f))
-                                            .testTag("copy_room_code_button")
-                                    ) {
-                                        Icon(
-                                            imageVector = if (copiedRoomCode) Icons.Rounded.Check else Icons.Rounded.ContentCopy,
-                                            contentDescription = "Copy invite code",
-                                            tint = if (copiedRoomCode) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.onSurface,
-                                            modifier = Modifier.size(16.dp)
-                                        )
-                                    }
-                                    val sourceBadge = when (WatchRoomMediaSource.fromRaw(room.mediaSourceType)) {
-                                        WatchRoomMediaSource.LOCAL_DIRECT_SYNC -> "DIRECT SYNC"
-                                        WatchRoomMediaSource.R2_SHARED -> "R2 STREAM"
-                                        WatchRoomMediaSource.DIRECT -> if (isListeningRoom) "LISTENING" else "CINEMA"
-                                    }
-                                    GlassTagPill(
-                                        text = sourceBadge,
-                                        accent = MaterialTheme.colorScheme.secondary
-                                    )
-                                }
-                                Spacer(Modifier.height(6.dp))
-                                Text(
-                                    text = room.title,
-                                    style = MaterialTheme.typography.headlineMedium,
-                                    color = MaterialTheme.colorScheme.onSurface
-                                )
-                                Text(
-                                    text = "${room.memberUids.size} synced • Host: ${room.hostName}",
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
-                            if (room.hostUid == viewModel.currentUserId) {
-                                OutlinedButton(
-                                    onClick = { viewModel.endActiveRoom() },
-                                    shape = RoundedCornerShape(18.dp),
-                                    colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.error)
-                                ) {
-                                    Text("End")
-                                }
-                            } else {
-                                OutlinedButton(
-                                    onClick = { viewModel.closeActiveRoomView() },
-                                    shape = RoundedCornerShape(18.dp)
-                                ) {
-                                    Text("Leave")
-                                }
-                            }
-                        }
-
-                        // Listening Room Audio-Reactive Art Stage OR Cinema Launch Bar
-                        if (isListeningRoom) {
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .height(176.dp)
-                                    .clip(RoundedCornerShape(24.dp))
-                            ) {
-                                Image(
-                                    painter = painterResource(id = R.drawable.img_listening_ambient_1796359465052),
-                                    contentDescription = "Collaborative Listening Room",
-                                    contentScale = ContentScale.Crop,
-                                    modifier = Modifier.fillMaxSize()
-                                )
-                                Box(
-                                    modifier = Modifier
-                                        .fillMaxSize()
-                                        .background(
-                                            Brush.verticalGradient(
-                                                listOf(Color.Transparent, Color.Black.copy(alpha = 0.82f))
-                                            )
-                                        )
-                                )
-                                Row(
-                                    modifier = Modifier
-                                        .align(Alignment.BottomStart)
-                                        .fillMaxWidth()
-                                        .padding(16.dp),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Column(modifier = Modifier.weight(1f)) {
-                                        Text(
-                                            text = room.mediaTitle.ifBlank { "Pick a track below to listen together" },
-                                            style = MaterialTheme.typography.titleMedium,
-                                            color = Color.White,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
-                                        Text(
-                                            text = "${formatTimestamp(playerSnap.positionMs)} / ${formatTimestamp(playerSnap.durationMs)}",
-                                            style = MaterialTheme.typography.labelMedium,
-                                            color = Color.White.copy(alpha = 0.78f)
-                                        )
-                                    }
-                                    AudioSpectrumBars(
-                                        energy = if (playerSnap.isPlaying) playerSnap.audioEnergy else 0.18f,
-                                        barCount = 7
-                                    )
-                                }
-                            }
-                        }
-
-                        // Synchronized Playback Controls
-                        val isDirectSyncWaiting =
-                            WatchRoomMediaSource.fromRaw(room.mediaSourceType) == WatchRoomMediaSource.LOCAL_DIRECT_SYNC &&
-                                localMatchEvaluation?.status != ParticipantMatchStatus.READY
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(10.dp)
-                        ) {
-                            Button(
-                                onClick = {
-                                    val nextPlay = !playerSnap.isPlaying
-                                    viewModel.playerController.setPlaying(nextPlay)
-                                    viewModel.broadcastRoomPlayback(nextPlay, playerSnap.positionMs, force = true)
-                                },
-                                enabled = !isDirectSyncWaiting,
-                                shape = RoundedCornerShape(22.dp),
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .testTag("party_sync_play_button")
-                            ) {
-                                Icon(
-                                    imageVector = if (playerSnap.isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
-                                    contentDescription = null
-                                )
-                                Spacer(Modifier.width(6.dp))
-                                Text(
-                                    when {
-                                        isDirectSyncWaiting -> "Match File First"
-                                        playerSnap.isPlaying -> "Pause All"
-                                        else -> "Play All"
-                                    }
-                                )
-                            }
-
-                            if (!isListeningRoom) {
-                                OutlinedButton(
-                                    onClick = onOpenFullscreenPlayer,
-                                    shape = RoundedCornerShape(22.dp),
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .testTag("party_open_cinema_button")
-                                ) {
-                                    Icon(Icons.Rounded.Movie, contentDescription = null)
-                                    Spacer(Modifier.width(6.dp))
-                                    Text("Fullscreen")
-                                }
-                            }
-                        }
-
-                        if (libraryItems.isNotEmpty()) {
-                            Text(
-                                text = "Queue from Library",
-                                style = MaterialTheme.typography.labelLarge,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                items(libraryItems.take(8), key = { it.id }) { item ->
-                                    FilterChip(
-                                        selected = room.mediaUrl == item.sourceUrl,
-                                        onClick = { viewModel.loadMediaIntoActiveRoom(item) },
-                                        label = { Text(item.title.take(22), maxLines = 1) },
-                                        shape = RoundedCornerShape(18.dp)
-                                    )
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-
-            // Direct Playback Synchronisation Panel (Local Matched Video — Zero R2 Upload)
-            item {
-                DirectPlaybackSyncCard(
-                    room = room,
-                    currentUserId = viewModel.currentUserId,
-                    isHost = room.hostUid == viewModel.currentUserId,
-                    participants = roomParticipants,
-                    localFingerprint = localDirectFingerprint,
-                    matchEvaluation = localMatchEvaluation,
-                    isFingerprinting = isFingerprintingLocalFile,
-                    syncHealth = syncHealthStatus,
-                    driftMs = syncDriftMs,
-                    onSelectLocalFile = {
-                        directSyncFilePickerLauncher.launch(
-                            arrayOf("video/*", "audio/*", "application/octet-stream")
-                        )
-                    },
-                    onStartSyncedPlayback = { viewModel.startDirectSyncedPlayback() },
-                    onFallbackToR2Upload = {
-                        localVideoPickerLauncher.launch(
-                            arrayOf("video/*", "audio/*", "application/octet-stream")
-                        )
-                    },
-                    onTransferHost = { participant -> viewModel.transferHostTo(participant) }
-                )
-            }
-
-            // Direct-to-Cloudflare-R2 Shared Watch-Party Media Panel
-            item {
-                R2UploadProgressCard(
-                    room = room,
-                    uploadState = r2UploadState,
-                    isHost = room.hostUid == viewModel.currentUserId,
-                    workerConfigured = prefs.serverConfig.r2WorkerBaseUrl.isNotBlank(),
-                    onPickLocalVideo = {
-                        localVideoPickerLauncher.launch(
-                            arrayOf("video/*", "audio/*", "application/octet-stream")
-                        )
-                    },
-                    onPauseUpload = { viewModel.pauseRoomR2Upload() },
-                    onResumeUpload = { viewModel.resumeRoomR2Upload() },
-                    onCancelUpload = { viewModel.cancelRoomR2Upload() },
-                    onDeleteR2Media = { viewModel.deleteRoomR2Media() }
-                )
-            }
-
-            // Discord-like Voice Channel Panel
-            item {
-                GlassCard(modifier = Modifier.fillMaxWidth()) {
-                    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Icon(
-                                    Icons.Rounded.RecordVoiceOver,
-                                    contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.secondary
-                                )
-                                Spacer(Modifier.width(8.dp))
-                                Column {
-                                    Text("Voice Channel", style = MaterialTheme.typography.titleLarge)
-                                    Text(
-                                        text = "${voiceParticipants.size} active • WebRTC Signaling",
-                                        style = MaterialTheme.typography.labelMedium,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
-                                }
-                            }
-
-                            if (!isInVoice) {
-                                Button(
-                                    onClick = {
-                                        val hasPerm = ContextCompat.checkSelfPermission(
-                                            context,
-                                            Manifest.permission.RECORD_AUDIO
-                                        ) == PackageManager.PERMISSION_GRANTED
-                                        if (hasPerm) {
-                                            viewModel.joinVoiceChannel(true)
-                                        } else {
-                                            micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
-                                        }
-                                    },
-                                    shape = RoundedCornerShape(20.dp),
-                                    modifier = Modifier.testTag("join_voice_button")
-                                ) {
-                                    Text("Join Voice")
-                                }
-                            } else {
-                                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                    IconButton(
-                                        onClick = { viewModel.toggleVoiceMute() },
-                                        modifier = Modifier
-                                            .clip(CircleShape)
-                                            .background(
-                                                if (isMuted) MaterialTheme.colorScheme.error.copy(alpha = 0.25f)
-                                                else MaterialTheme.colorScheme.surfaceVariant
-                                            )
-                                    ) {
-                                        Icon(
-                                            imageVector = if (isMuted) Icons.Rounded.MicOff else Icons.Rounded.Mic,
-                                            contentDescription = if (isMuted) "Unmute" else "Mute",
-                                            tint = if (isMuted) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface
-                                        )
-                                    }
-                                    IconButton(
-                                        onClick = { viewModel.toggleVoiceDeafen() },
-                                        modifier = Modifier
-                                            .clip(CircleShape)
-                                            .background(
-                                                if (isDeafened) MaterialTheme.colorScheme.error.copy(alpha = 0.25f)
-                                                else MaterialTheme.colorScheme.surfaceVariant
-                                            )
-                                    ) {
-                                        Icon(
-                                            imageVector = if (isDeafened) Icons.Rounded.HeadsetOff else Icons.Rounded.Headphones,
-                                            contentDescription = if (isDeafened) "Undeafen" else "Deafen"
-                                        )
-                                    }
-                                    IconButton(
-                                        onClick = { viewModel.leaveVoiceChannel() },
-                                        modifier = Modifier
-                                            .clip(CircleShape)
-                                            .background(MaterialTheme.colorScheme.error)
-                                    ) {
-                                        Icon(
-                                            Icons.Rounded.CallEnd,
-                                            contentDescription = "Leave Voice",
-                                            tint = Color.White
-                                        )
-                                    }
-                                }
-                            }
-                        }
-
-                        if (voiceParticipants.isEmpty()) {
-                            Text(
-                                text = "Tap Join Voice to open a live low-latency voice lounge while watching together.",
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        } else {
-                            LazyRow(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                                items(voiceParticipants, key = { it.userId }) { p ->
-                                    VoiceAvatarBadge(participant = p)
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-
-            // End-to-End Encrypted Chat Panel
-            item {
-                GlassCard(modifier = Modifier.fillMaxWidth()) {
-                    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Icon(
-                                    Icons.Rounded.Lock,
-                                    contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.primary,
-                                    modifier = Modifier.size(18.dp)
-                                )
-                                Spacer(Modifier.width(8.dp))
-                                Text("E2E Encrypted Chat", style = MaterialTheme.typography.titleLarge)
-                            }
-                            GlassTagPill("AES-256-GCM")
-                        }
-
-                        if (chatMessages.isEmpty()) {
-                            Text(
-                                text = "Messages are encrypted on-device before syncing. Only members with this room key can read them.",
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        } else {
-                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                chatMessages.takeLast(12).forEach { msg ->
-                                    val isMe = msg.senderUid == viewModel.currentUserId
-                                    Column(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .clip(RoundedCornerShape(18.dp))
-                                            .background(
-                                                if (isMe) MaterialTheme.colorScheme.primary.copy(alpha = 0.18f)
-                                                else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f)
-                                            )
-                                            .padding(12.dp)
-                                    ) {
-                                        Text(
-                                            text = msg.senderName,
-                                            style = MaterialTheme.typography.labelMedium,
-                                            color = if (isMe) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.secondary
-                                        )
-                                        Text(
-                                            text = msg.plaintext,
-                                            style = MaterialTheme.typography.bodyMedium
-                                        )
-                                    }
-                                }
-                            }
-                        }
-
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            OutlinedTextField(
-                                value = chatDraft,
-                                onValueChange = { chatDraft = it },
-                                placeholder = { Text("Send E2EE message…") },
-                                singleLine = true,
-                                shape = RoundedCornerShape(22.dp),
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .testTag("party_chat_input")
-                            )
-                            Spacer(Modifier.width(8.dp))
-                            IconButton(
-                                onClick = {
-                                    if (chatDraft.isNotBlank()) {
-                                        viewModel.sendE2eeChatMessage(chatDraft)
-                                        chatDraft = ""
-                                    }
-                                },
-                                modifier = Modifier
-                                    .testTag("party_chat_send_button")
-                                    .size(48.dp)
-                                    .clip(CircleShape)
-                                    .background(MaterialTheme.colorScheme.primary)
-                            ) {
-                                Icon(
-                                    Icons.AutoMirrored.Rounded.Send,
-                                    contentDescription = "Send encrypted message",
-                                    tint = MaterialTheme.colorScheme.onPrimary
-                                )
-                            }
-                        }
-                    }
+                    Icon(Icons.Rounded.Groups, null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Text("Start Watch Party", fontWeight = FontWeight.Bold)
                 }
             }
         } else {
-            // Create Party / Listening Room Card
-            item {
-                GlassCard(modifier = Modifier.fillMaxWidth()) {
-                    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                        Text("Host a Synced Session", style = MaterialTheme.typography.titleLarge)
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            WatchRoomMode.entries.forEach { mode ->
-                                FilterChip(
-                                    selected = selectedMode == mode,
-                                    onClick = { selectedMode = mode },
-                                    label = { Text(mode.label) },
-                                    shape = RoundedCornerShape(18.dp)
-                                )
-                            }
-                        }
-                        OutlinedTextField(
-                            value = roomTitleInput,
-                            onValueChange = { roomTitleInput = it },
-                            label = { Text("Room Name") },
-                            placeholder = { Text("Frieren Episode 1 Watch Party") },
-                            singleLine = true,
-                            shape = RoundedCornerShape(20.dp),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .testTag("create_room_title_input")
-                        )
-                        OutlinedTextField(
-                            value = passphraseInput,
-                            onValueChange = { passphraseInput = it },
-                            label = { Text("E2EE Chat Secret Passphrase (optional)") },
-                            singleLine = true,
-                            shape = RoundedCornerShape(20.dp),
-                            modifier = Modifier.fillMaxWidth()
-                        )
-                        Button(
-                            onClick = {
-                                viewModel.createWatchRoom(
-                                    title = roomTitleInput,
-                                    mode = selectedMode,
-                                    mediaItem = libraryItems.firstOrNull(),
-                                    passphrase = passphraseInput
-                                )
-                            },
-                            shape = RoundedCornerShape(22.dp),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(50.dp)
-                                .testTag("create_room_button")
-                        ) {
-                            Icon(
-                                imageVector = if (selectedMode == WatchRoomMode.CINEMA) Icons.Rounded.Movie else Icons.Rounded.Headphones,
-                                contentDescription = null
-                            )
-                            Spacer(Modifier.width(8.dp))
-                            Text("Create ${selectedMode.label}")
-                        }
-                    }
-                }
-            }
+            val isHost = viewModel.isCurrentUserRoomHost(room)
 
-            // Join Existing Room by Invite Code + Display Name
-            item {
-                GlassCard(modifier = Modifier.fillMaxWidth()) {
-                    var nameInput by remember(prefs.displayName) {
-                        mutableStateOf(viewModel.currentDisplayName())
-                    }
-                    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Text("Join via Invite Code", style = MaterialTheme.typography.titleLarge)
-                            if (viewModel.isGuestSession) {
-                                GlassTagPill("GUEST MODE", accent = MaterialTheme.colorScheme.secondary)
-                            }
-                        }
-                        OutlinedTextField(
-                            value = nameInput,
-                            onValueChange = { nameInput = it.take(36) },
-                            label = { Text("Your Display Name in Room") },
-                            placeholder = { Text("e.g. Akira") },
-                            singleLine = true,
-                            shape = RoundedCornerShape(20.dp),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .testTag("party_display_name_input")
+            // Active Room Header & Share / QR Card
+            GlassCard(modifier = Modifier.fillMaxWidth(), contentPadding = PaddingValues(16.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(room.title, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+                        Text(
+                            "Code: ${room.roomCode} • Host: ${room.hostName} • ${room.memberUids.size} viewer(s)",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.primary
                         )
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(10.dp)
-                        ) {
-                            OutlinedTextField(
-                                value = joinCodeInput,
-                                onValueChange = { joinCodeInput = it.uppercase().take(12) },
-                                label = { Text("6-Char Code") },
-                                placeholder = { Text("KURO99") },
-                                singleLine = true,
-                                shape = RoundedCornerShape(20.dp),
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .testTag("join_room_code_input")
-                            )
-                            Button(
-                                onClick = {
-                                    if (nameInput.isNotBlank() && nameInput.trim() != prefs.displayName) {
-                                        viewModel.updateDisplayName(nameInput.trim())
-                                    }
-                                    viewModel.joinWatchRoom(joinCodeInput, passphraseInput)
-                                },
-                                shape = RoundedCornerShape(20.dp),
-                                modifier = Modifier
-                                    .height(54.dp)
-                                    .testTag("join_room_button")
-                            ) {
-                                Icon(Icons.Rounded.GroupAdd, contentDescription = null)
-                                Spacer(Modifier.width(6.dp))
-                                Text("Join")
+                    }
+                    Row {
+                        IconButton(onClick = {
+                            clipboard.setText(AnnotatedString(room.roomCode))
+                            viewModel.showToast("Copied room code ${room.roomCode}")
+                        }) {
+                            Icon(Icons.Rounded.ContentCopy, contentDescription = "Copy room code")
+                        }
+                        IconButton(onClick = { showQrInviteDialog = true }, modifier = Modifier.testTag("show_qr_invite_button")) {
+                            Icon(Icons.Rounded.QrCode2, contentDescription = "Show QR invite", tint = MaterialTheme.colorScheme.primary)
+                        }
+                        IconButton(onClick = {
+                            val shareText = "Join my Kuro Watch Party!\nRoom Code: ${room.roomCode}\nTitle: ${room.title}"
+                            val intent = Intent(Intent.ACTION_SEND).apply {
+                                type = "text/plain"
+                                putExtra(Intent.EXTRA_TEXT, shareText)
                             }
+                            context.startActivity(Intent.createChooser(intent, "Share Kuro Party"))
+                        }) {
+                            Icon(Icons.Rounded.Share, contentDescription = "Share room invite")
                         }
                     }
                 }
-            }
 
-            // Active Rooms List
-            val rooms = (myRoomsState as? UiState.Success)?.data.orEmpty()
-            if (rooms.isNotEmpty()) {
-                item {
-                    Text("Your Active Rooms", style = MaterialTheme.typography.titleLarge)
-                }
-                items(rooms, key = { it.roomCode }) { room: WatchRoom ->
-                    GlassCard(
-                        modifier = Modifier.fillMaxWidth(),
-                        onClick = { viewModel.openExistingRoom(room, passphraseInput) }
+                Spacer(Modifier.height(12.dp))
+
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                    Button(
+                        onClick = onOpenFullscreenPlayer,
+                        modifier = Modifier.weight(1.3f).testTag("open_party_player_button")
                     ) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
+                        Icon(Icons.Rounded.PlayArrow, null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Open Theater", fontWeight = FontWeight.Bold)
+                    }
+                    if (isHost) {
+                        OutlinedButton(
+                            onClick = { viewModel.syncCurrentPlaybackToRoom(forceBroadcast = true) },
+                            modifier = Modifier.weight(1f)
                         ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(room.title, style = MaterialTheme.typography.titleMedium)
-                                Text(
-                                    text = "${WatchRoomMode.fromRaw(room.mode).label} • ${room.memberUids.size} members",
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                            Icon(Icons.Rounded.Sync, null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("Force Sync")
+                        }
+                    }
+                    IconButton(
+                        onClick = { if (isHost) viewModel.endWatchRoom() else viewModel.leaveWatchRoom() },
+                        modifier = Modifier.testTag("leave_room_button")
+                    ) {
+                        Icon(Icons.AutoMirrored.Rounded.ExitToApp, contentDescription = "Leave room", tint = MaterialTheme.colorScheme.error)
+                    }
+                }
+            }
+
+            // Universal Cloud Storage Upload (Host) + Local Direct Sync (All)
+            GlassCard(modifier = Modifier.fillMaxWidth(), contentPadding = PaddingValues(16.dp)) {
+                Text("Shared Media Source", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                Spacer(Modifier.height(6.dp))
+
+                if (isHost) {
+                    if (storageProfiles.isNotEmpty()) {
+                        Text("Upload Target Bucket", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
+                        Row(
+                            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(vertical = 6.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            storageProfiles.forEach { sp ->
+                                FilterChip(
+                                    selected = selectedUploadProfile?.id == sp.id,
+                                    onClick = { selectedUploadProfile = sp },
+                                    label = { Text("${sp.name} (${sp.providerType.shortBadge})") }
                                 )
                             }
-                            GlassTagPill(room.roomCode)
                         }
+                    }
+                    Button(
+                        onClick = { cloudUploadPicker.launch(arrayOf("video/*", "audio/*")) },
+                        modifier = Modifier.fillMaxWidth().testTag("party_cloud_upload_button")
+                    ) {
+                        Icon(Icons.Rounded.CloudUpload, null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            if (selectedUploadProfile != null) "Upload Video via ${selectedUploadProfile!!.providerType.shortBadge} (Presigned)"
+                            else "Upload Video to Cloud Storage"
+                        )
+                    }
+                }
+
+                if (uploadState.phase != R2UploadPhase.IDLE) {
+                    Spacer(Modifier.height(10.dp))
+                    Text(
+                        "${uploadState.providerLabel}: ${uploadState.fileName} (${uploadState.phase.name})",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                    Spacer(Modifier.height(4.dp))
+                    LinearProgressIndicator(
+                        progress = { uploadState.progressFraction },
+                        modifier = Modifier.fillMaxWidth().height(6.dp).clip(CircleShape)
+                    )
+                    uploadState.errorMessage?.let { err ->
+                        Text(err, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+                    }
+                    if (uploadState.isActive) {
+                        TextButton(onClick = { viewModel.cancelActiveUpload() }) { Text("Cancel Upload") }
+                    }
+                }
+
+                Spacer(Modifier.height(10.dp))
+                OutlinedButton(
+                    onClick = { localDirectPicker.launch(arrayOf("video/*", "audio/*")) },
+                    modifier = Modifier.fillMaxWidth().testTag("party_local_direct_sync_button")
+                ) {
+                    Icon(Icons.Rounded.FolderOpen, null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Text("Or Select Matching Local File (${directMatch.status.label})")
+                }
+                if (roomParticipants.isNotEmpty()) {
+                    Spacer(Modifier.height(8.dp))
+                    roomParticipants.forEach { p ->
+                        Text(
+                            "• ${p.displayName}${if (p.isHost) " (Host)" else ""} — ${p.matchStatus}",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+            }
+
+            // Live Voice Room Bar
+            GlassCard(modifier = Modifier.fillMaxWidth(), contentPadding = PaddingValues(14.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Column {
+                        Text("Party Voice (${voiceParticipants.size})", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                        Text(
+                            if (voiceJoined) "Connected to room voice" else "Tap to join voice chat",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        if (voiceJoined) {
+                            IconButton(onClick = { viewModel.toggleVoiceMute() }) {
+                                Icon(if (voiceMuted) Icons.Rounded.MicOff else Icons.Rounded.Mic, contentDescription = "Toggle mute")
+                            }
+                            IconButton(onClick = { viewModel.toggleVoiceDeafen() }) {
+                                Icon(if (voiceDeafened) Icons.Rounded.HeadsetOff else Icons.Rounded.Headset, contentDescription = "Toggle deafen")
+                            }
+                            OutlinedButton(onClick = { viewModel.leaveVoiceChannel() }) { Text("Leave") }
+                        } else {
+                            Button(onClick = { viewModel.joinVoiceChannel() }) { Text("Join Voice") }
+                        }
+                    }
+                }
+            }
+
+            // E2EE Chat & Live Floating Emoji Reactions
+            GlassCard(modifier = Modifier.fillMaxWidth(), contentPadding = PaddingValues(16.dp)) {
+                Text("Encrypted Party Chat & Reactions", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                Spacer(Modifier.height(8.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    ReactionEmojis.forEach { emoji ->
+                        Surface(
+                            shape = CircleShape,
+                            color = MaterialTheme.colorScheme.surfaceVariant,
+                            modifier = Modifier
+                                .size(44.dp)
+                                .clickable { viewModel.sendWatchPartyReaction(emoji) }
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Text(emoji, style = MaterialTheme.typography.titleMedium)
+                            }
+                        }
+                    }
+                }
+                HorizontalDivider(modifier = Modifier.padding(vertical = 10.dp), color = MaterialTheme.colorScheme.outlineVariant)
+                if (chatMessages.isEmpty()) {
+                    Text(
+                        "No messages yet. All chat messages are AES-256-GCM encrypted before leaving your device.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                } else {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        chatMessages.takeLast(12).forEach { msg ->
+                            Column {
+                                Text(msg.senderName, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Bold)
+                                Text(msg.plaintext, style = MaterialTheme.typography.bodyMedium)
+                            }
+                        }
+                    }
+                }
+                Spacer(Modifier.height(10.dp))
+                var draft by remember { mutableStateOf("") }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    OutlinedTextField(
+                        value = draft,
+                        onValueChange = { draft = it },
+                        placeholder = { Text("Send encrypted message…") },
+                        singleLine = true,
+                        modifier = Modifier.weight(1f).testTag("party_chat_input")
+                    )
+                    IconButton(
+                        onClick = {
+                            if (draft.isNotBlank()) {
+                                viewModel.sendWatchPartyChatMessage(draft)
+                                draft = ""
+                            }
+                        },
+                        modifier = Modifier.testTag("party_chat_send_button")
+                    ) {
+                        Icon(Icons.AutoMirrored.Rounded.Send, contentDescription = "Send", tint = MaterialTheme.colorScheme.primary)
                     }
                 }
             }
         }
+
+        Spacer(Modifier.height(120.dp))
+    }
+
+    // Visual Room Invite QR Card Dialog
+    val room = activeRoom
+    if (showQrInviteDialog && room != null) {
+        AlertDialog(
+            onDismissRequest = { showQrInviteDialog = false },
+            title = { Text("Invite to ${room.title}") },
+            text = {
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    VisualInviteCodeMatrix(
+                        seed = "KURO:${room.roomCode}",
+                        modifier = Modifier.size(168.dp)
+                    )
+                    Text(
+                        text = room.roomCode,
+                        style = MaterialTheme.typography.headlineMedium,
+                        fontWeight = FontWeight.ExtraBold,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                    Text(
+                        "Share this code with friends to join directly from Kuro — no account needed.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        clipboard.setText(AnnotatedString(room.roomCode))
+                        viewModel.showToast("Room code ${room.roomCode} copied")
+                        showQrInviteDialog = false
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary)
+                ) { Text("Copy Code") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showQrInviteDialog = false }) { Text("Close") }
+            }
+        )
     }
 }
 
 @Composable
-private fun VoiceAvatarBadge(participant: VoiceParticipant) {
-    val isSpeaking = !participant.muted && participant.speakingLevel > 0.12
-    val ringColor by animateColorAsState(
-        targetValue = if (isSpeaking) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.outline,
-        label = "voice_ring_color"
-    )
-    val ringWidth by animateDpAsState(
-        targetValue = if (isSpeaking) 3.dp else 1.dp,
-        animationSpec = spring(stiffness = Spring.StiffnessMedium),
-        label = "voice_ring_width"
-    )
-
-    Column(
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(6.dp),
-        modifier = Modifier.width(72.dp)
+private fun VisualInviteCodeMatrix(seed: String, modifier: Modifier = Modifier) {
+    val modules = 21
+    Surface(
+        shape = RoundedCornerShape(18.dp),
+        color = Color(0xFFCCFFEE),
+        border = BorderStroke(2.dp, Color(0xFF04201A)),
+        modifier = modifier
     ) {
-        Box(
-            modifier = Modifier
-                .size(56.dp)
-                .clip(CircleShape)
-                .background(MaterialTheme.colorScheme.primaryContainer)
-                .border(BorderStroke(ringWidth, ringColor), CircleShape),
-            contentAlignment = Alignment.Center
-        ) {
-            Text(
-                text = participant.displayName.take(2).uppercase(),
-                style = MaterialTheme.typography.titleMedium,
-                color = MaterialTheme.colorScheme.onPrimaryContainer
-            )
-            if (participant.muted) {
-                Box(
-                    modifier = Modifier
-                        .align(Alignment.BottomEnd)
-                        .size(20.dp)
-                        .clip(CircleShape)
-                        .background(MaterialTheme.colorScheme.error),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(
-                        Icons.Rounded.MicOff,
-                        contentDescription = "Muted",
-                        tint = Color.White,
-                        modifier = Modifier.size(12.dp)
-                    )
+        Canvas(modifier = Modifier.fillMaxSize().padding(14.dp)) {
+            val cell = size.minDimension / modules
+            val dark = Color(0xFF04201A)
+            fun drawFinder(row: Int, col: Int) {
+                for (r in 0..6) {
+                    for (c in 0..6) {
+                        val border = r == 0 || r == 6 || c == 0 || c == 6
+                        val center = r in 2..4 && c in 2..4
+                        if (border || center) {
+                            drawRect(dark, Offset((col + c) * cell, (row + r) * cell), Size(cell, cell))
+                        }
+                    }
+                }
+            }
+            drawFinder(0, 0)
+            drawFinder(0, modules - 7)
+            drawFinder(modules - 7, 0)
+
+            var hash = seed.hashCode().toLong() * 2654435761L
+            for (r in 0 until modules) {
+                for (c in 0 until modules) {
+                    val inFinder = (r < 8 && c < 8) || (r < 8 && c >= modules - 8) || (r >= modules - 8 && c < 8)
+                    if (!inFinder) {
+                        hash = hash xor (hash shl 13) xor (hash ushr 7) xor (r * 31L + c * 17L)
+                        if ((hash and 1L) == 1L) {
+                            drawRect(dark, Offset(c * cell, r * cell), Size(cell, cell))
+                        }
+                    }
                 }
             }
         }
-        Text(
-            text = participant.displayName,
-            style = MaterialTheme.typography.labelSmall,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis
-        )
     }
 }

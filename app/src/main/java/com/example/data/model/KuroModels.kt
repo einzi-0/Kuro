@@ -1,29 +1,163 @@
 package com.example.data.model
 
 import androidx.annotation.Keep
+import androidx.compose.runtime.Immutable
 import com.google.firebase.Timestamp
 import com.google.firebase.firestore.DocumentId
 import com.google.firebase.firestore.IgnoreExtraProperties
 import com.google.firebase.firestore.ServerTimestamp
 
-enum class KuroThemePreset(val label: String) {
-    OBSIDIAN_VIOLET("Obsidian Violet"),
-    CYBER_CYAN("Cyber Cyan"),
-    SAKURA_ROSE("Sakura Rose"),
-    EMERALD_PULSE("Emerald Pulse"),
-    AMOLED_MONO("AMOLED Mono");
+enum class KuroThemePreset(
+    val label: String,
+    val subtitle: String,
+    val isOled: Boolean = true,
+    val isLight: Boolean = false
+) {
+    MINT_OBSIDIAN("Mint Obsidian", "OLED Dark • #CCFFEE", isOled = true, isLight = false),
+    MINT_SLATE_LCD("Mint Slate", "Non-OLED LCD Dark", isOled = false, isLight = false),
+    MINT_DAYLIGHT("Mint Daylight", "Crisp Light Mode", isOled = false, isLight = true),
+    OBSIDIAN_VIOLET("Obsidian Violet", "OLED Deep Violet", isOled = true, isLight = false),
+    CYBER_CYAN("Cyber Cyan", "OLED Neon Cyan", isOled = true, isLight = false),
+    SAKURA_ROSE("Sakura Rose", "OLED Warm Rose", isOled = true, isLight = false),
+    EMERALD_PULSE("Emerald Pulse", "OLED Emerald", isOled = true, isLight = false),
+    AMOLED_MONO("AMOLED Mono", "Pure Black Mono", isOled = true, isLight = false);
 
     companion object {
         fun fromRaw(raw: String?): KuroThemePreset =
-            entries.firstOrNull { it.name == raw } ?: OBSIDIAN_VIOLET
+            entries.firstOrNull { it.name == raw } ?: MINT_OBSIDIAN
     }
 }
 
-enum class MediaSourceType(val label: String) {
-    CLOUDFLARE_R2("Cloudflare R2"),
-    VPS_JWT("VPS Stream"),
-    P2P_TORRENT("P2P Torrent"),
-    LOCAL_SAF("Local File");
+enum class StorageProviderType(
+    val label: String,
+    val shortBadge: String,
+    val defaultRegion: String,
+    val endpointPlaceholder: String,
+    val defaultPathStyle: Boolean,
+    val supportsS3Api: Boolean = true
+) {
+    CLOUDFLARE_R2(
+        label = "Cloudflare R2",
+        shortBadge = "R2",
+        defaultRegion = "auto",
+        endpointPlaceholder = "https://<account-id>.r2.cloudflarestorage.com",
+        defaultPathStyle = true
+    ),
+    AWS_S3(
+        label = "Amazon AWS S3",
+        shortBadge = "S3",
+        defaultRegion = "us-east-1",
+        endpointPlaceholder = "https://s3.us-east-1.amazonaws.com",
+        defaultPathStyle = false
+    ),
+    DIGITALOCEAN_SPACES(
+        label = "DigitalOcean Spaces",
+        shortBadge = "DO",
+        defaultRegion = "nyc3",
+        endpointPlaceholder = "https://nyc3.digitaloceanspaces.com",
+        defaultPathStyle = false
+    ),
+    BACKBLAZE_B2(
+        label = "Backblaze B2",
+        shortBadge = "B2",
+        defaultRegion = "us-west-004",
+        endpointPlaceholder = "https://s3.us-west-004.backblazeb2.com",
+        defaultPathStyle = true
+    ),
+    WASABI(
+        label = "Wasabi Cloud",
+        shortBadge = "WASABI",
+        defaultRegion = "us-east-1",
+        endpointPlaceholder = "https://s3.us-east-1.wasabisys.com",
+        defaultPathStyle = false
+    ),
+    CUSTOM_S3(
+        label = "MinIO / Custom S3",
+        shortBadge = "MINIO",
+        defaultRegion = "us-east-1",
+        endpointPlaceholder = "https://s3.yourdomain.com",
+        defaultPathStyle = true
+    ),
+    CLOUDFLARE_WORKER(
+        label = "Cloudflare Worker",
+        shortBadge = "WORKER",
+        defaultRegion = "auto",
+        endpointPlaceholder = "https://kuro-r2-worker.your-subdomain.workers.dev",
+        defaultPathStyle = true,
+        supportsS3Api = false
+    ),
+    WEBDAV_HTTP(
+        label = "WebDAV / Direct HTTP",
+        shortBadge = "HTTP",
+        defaultRegion = "direct",
+        endpointPlaceholder = "https://media.yourdomain.com/anime",
+        defaultPathStyle = true,
+        supportsS3Api = false
+    );
+
+    fun toMediaSourceType(): MediaSourceType = when (this) {
+        CLOUDFLARE_R2, CLOUDFLARE_WORKER -> MediaSourceType.CLOUDFLARE_R2
+        AWS_S3 -> MediaSourceType.AWS_S3
+        DIGITALOCEAN_SPACES -> MediaSourceType.DIGITALOCEAN_SPACES
+        BACKBLAZE_B2 -> MediaSourceType.BACKBLAZE_B2
+        WASABI -> MediaSourceType.WASABI
+        CUSTOM_S3 -> MediaSourceType.CUSTOM_S3
+        WEBDAV_HTTP -> MediaSourceType.WEBDAV_HTTP
+    }
+
+    companion object {
+        fun fromRaw(raw: String?): StorageProviderType =
+            entries.firstOrNull { it.name == raw } ?: CLOUDFLARE_R2
+    }
+}
+
+@Immutable
+data class StorageProfile(
+    val id: String = "",
+    val name: String = "",
+    val providerType: StorageProviderType = StorageProviderType.CLOUDFLARE_R2,
+    val endpointUrl: String = "",
+    val region: String = "auto",
+    val bucketName: String = "",
+    val accessKeyId: String = "",
+    val secretAccessKey: String = "",
+    val pathStyleEnabled: Boolean = true,
+    val publicCdnBaseUrl: String = "",
+    val presignedUrlExpiryHours: Int = 12,
+    val isDefault: Boolean = false,
+    val lastTestedMs: Long = 0L,
+    val lastLatencyMs: Long = -1L,
+    val lastTestSummary: String = ""
+) {
+    val isConfiguredForS3: Boolean
+        get() = providerType.supportsS3Api &&
+            endpointUrl.isNotBlank() &&
+            bucketName.isNotBlank() &&
+            accessKeyId.isNotBlank() &&
+            secretAccessKey.isNotBlank()
+}
+
+@Immutable
+data class CloudBucketObject(
+    val key: String,
+    val displayName: String,
+    val isFolder: Boolean,
+    val sizeBytes: Long = 0L,
+    val lastModified: String = "",
+    val isMediaFile: Boolean = false
+)
+
+enum class MediaSourceType(val label: String, val badge: String) {
+    CLOUDFLARE_R2("Cloudflare R2", "R2"),
+    AWS_S3("AWS S3", "S3"),
+    DIGITALOCEAN_SPACES("DO Spaces", "DO"),
+    BACKBLAZE_B2("Backblaze B2", "B2"),
+    WASABI("Wasabi", "WSB"),
+    CUSTOM_S3("Custom S3 / MinIO", "MINIO"),
+    WEBDAV_HTTP("WebDAV / HTTP", "HTTP"),
+    VPS_JWT("VPS Stream", "VPS"),
+    P2P_TORRENT("P2P Torrent", "P2P"),
+    LOCAL_SAF("Local File", "LOCAL");
 
     companion object {
         fun fromRaw(raw: String?): MediaSourceType =
@@ -65,6 +199,7 @@ enum class CastProtocol(val label: String) {
     VPS_RELAY("VPS Low-Latency Cast")
 }
 
+@Immutable
 data class CastDevice(
     val id: String,
     val name: String,
@@ -73,19 +208,100 @@ data class CastDevice(
     val subtitle: String = ""
 )
 
+enum class AssOverrideMode(val label: String, val description: String) {
+    RESPECT_ASS("Respect ASS Typesetting", "Honors creator board signs, \\pos, \\an & inline colors"),
+    FONT_AND_SIZE_ONLY("Keep Layout, Override Font", "Keeps ASS board positions while applying your font & border"),
+    OVERRIDE_ALL("Override All Styles", "Forces your custom styling uniformly on every subtitle");
+
+    companion object {
+        fun fromRaw(raw: String?): AssOverrideMode =
+            entries.firstOrNull { it.name == raw } ?: RESPECT_ASS
+    }
+}
+
+enum class SubtitleFontOption(val label: String) {
+    PLUS_JAKARTA("Plus Jakarta"),
+    OUTFIT("Outfit Rounded"),
+    SPACE_GROTESK("Space Grotesk"),
+    MERRIWEATHER("Merriweather Serif"),
+    JETBRAINS_MONO("JetBrains Mono");
+
+    companion object {
+        fun fromRaw(raw: String?): SubtitleFontOption =
+            entries.firstOrNull { it.name == raw } ?: PLUS_JAKARTA
+    }
+}
+
+enum class VideoAspectMode(val label: String, val shortBadge: String) {
+    ORIGINAL_FIT("Original (Fit)", "FIT"),
+    FILL_CROP("Fill / Crop (Zoom)", "CROP"),
+    STRETCH("Stretch", "STRETCH"),
+    RATIO_16_9("16:9 Cinema", "16:9"),
+    RATIO_4_3("4:3 Classic", "4:3");
+
+    fun next(): VideoAspectMode {
+        val list = entries
+        return list[(ordinal + 1) % list.size]
+    }
+
+    companion object {
+        fun fromRaw(raw: String?): VideoAspectMode =
+            entries.firstOrNull { it.name == raw } ?: ORIGINAL_FIT
+    }
+}
+
+@Immutable
+data class VideoColorGrade(
+    val contrast: Float = 1.0f,       // 0.7f .. 1.4f
+    val saturation: Float = 1.0f,     // 0.0f .. 1.6f
+    val brightnessBoost: Float = 0f,  // -0.25f .. 0.3f
+    val warmEyeCareTint: Float = 0f   // 0f .. 0.35f
+) {
+    val isNeutral: Boolean
+        get() = kotlin.math.abs(contrast - 1f) < 0.02f &&
+            kotlin.math.abs(saturation - 1f) < 0.02f &&
+            kotlin.math.abs(brightnessBoost) < 0.02f &&
+            warmEyeCareTint < 0.02f
+}
+
+enum class AudioEqPreset(val label: String, val bandLevelsMb: List<Int>) {
+    FLAT("Flat", listOf(0, 0, 0, 0, 0)),
+    CINEMA("Cinema", listOf(350, 150, 0, 200, 350)),
+    ANIME_VOICE("Anime Voice", listOf(-100, 100, 400, 350, 150)),
+    DEEP_BASS("Deep Bass", listOf(550, 350, 50, -50, 100)),
+    NIGHT_CLARITY("Night Clarity", listOf(-250, 50, 350, 400, 200));
+
+    companion object {
+        fun fromRaw(raw: String?): AudioEqPreset =
+            entries.firstOrNull { it.name == raw } ?: FLAT
+    }
+}
+
+@Immutable
 data class SubtitleStyleConfig(
-    val fontSizeSp: Float = 18f,
+    val assOverrideMode: AssOverrideMode = AssOverrideMode.RESPECT_ASS,
+    val fontOption: SubtitleFontOption = SubtitleFontOption.PLUS_JAKARTA,
+    val fontSizeSp: Float = 19f,
     val textColorArgb: Long = 0xFFFFFFFF,
-    val backgroundOpacity: Float = 0.55f,
     val outlineEnabled: Boolean = true,
+    val outlineColorArgb: Long = 0xFF000000,
+    val outlineWidthDp: Float = 2.0f,
+    val shadowDepthDp: Float = 2.0f,
+    val shadowOpacity: Float = 0.75f,
+    val backgroundColorArgb: Long = 0xFF000000,
+    val backgroundOpacity: Float = 0.0f,
     val boldText: Boolean = false,
-    val bottomPaddingDp: Float = 36f,
-    val syncOffsetMs: Long = 0L
+    val bottomPaddingDp: Float = 28f,
+    val topPaddingDp: Float = 20f,
+    val lineSpacingMultiplier: Float = 1.12f,
+    val syncOffsetMs: Long = 0L,
+    val dualSubtitleEnabled: Boolean = false
 )
 
 enum class WatchRoomMediaSource(val label: String) {
     DIRECT("Direct URL"),
     R2_SHARED("Cloudflare R2"),
+    S3_PRESIGNED("Cloud Presigned"),
     LOCAL_DIRECT_SYNC("Direct Playback");
 
     companion object {
@@ -122,9 +338,9 @@ enum class SyncHealthStatus(val label: String) {
 }
 
 enum class R2MediaStatus(val label: String) {
-    NONE("No R2 Media"),
-    UPLOADING("Uploading to R2"),
-    READY("Ready on R2"),
+    NONE("No Cloud Media"),
+    UPLOADING("Uploading"),
+    READY("Ready"),
     FAILED("Upload Failed"),
     DELETED("Deleted");
 
@@ -145,6 +361,7 @@ enum class R2UploadPhase {
     FAILED
 }
 
+@Immutable
 data class R2UploadUiState(
     val phase: R2UploadPhase = R2UploadPhase.IDLE,
     val roomCode: String = "",
@@ -161,7 +378,8 @@ data class R2UploadUiState(
     val expiresAtMs: Long = 0L,
     val errorCode: String? = null,
     val errorMessage: String? = null,
-    val resumable: Boolean = false
+    val resumable: Boolean = false,
+    val providerLabel: String = "Cloudflare R2"
 ) {
     val progressFraction: Float
         get() {
@@ -181,12 +399,92 @@ data class R2UploadUiState(
         get() = phase == R2UploadPhase.INITIALIZING || phase == R2UploadPhase.UPLOADING || phase == R2UploadPhase.COMPLETING
 }
 
+@Immutable
 data class ServerConfig(
     val r2BaseUrl: String = "",
     val r2WorkerBaseUrl: String = "",
     val vpsBaseUrl: String = "",
     val p2pBridgeUrl: String = "",
     val jwtToken: String = ""
+)
+
+@Immutable
+data class LocalUserProfile(
+    val profileId: String = "",
+    val username: String = "kuro_viewer",
+    val displayName: String = "Kuro Viewer",
+    val bio: String = "Watching in 120Hz Mint Obsidian",
+    val avatarUri: String = "",
+    val avatarPresetId: Int = 0,
+    val createdAtMs: Long = 0L,
+    val totalWatchTimeMs: Long = 0L,
+    val episodesCompleted: Int = 0,
+    val watchStreakDays: Int = 1,
+    val lastWatchedDayKey: String = ""
+) {
+    val formattedHandle: String
+        get() = "@${username.trim().trimStart('@').ifBlank { "kuro_viewer" }}"
+}
+
+enum class LibraryViewMode(val label: String) {
+    GRID_2("2-Col Grid"),
+    GRID_3("3-Col Grid"),
+    LIST("List")
+}
+
+enum class LibrarySortOption(val label: String) {
+    RECENTLY_WATCHED("Last Watched"),
+    ALPHABETICAL("Alphabetical"),
+    UNWATCHED_COUNT("Unwatched Count"),
+    DATE_ADDED("Date Added"),
+    EPISODE_COUNT("Episode Count")
+}
+
+enum class LibraryFilterOption(val label: String) {
+    ALL("All"),
+    UNWATCHED("Unwatched"),
+    STARTED("In Progress"),
+    COMPLETED("Completed"),
+    VIDEO_ONLY("Video"),
+    AUDIO_ONLY("Audio")
+}
+
+@Immutable
+data class MediaBookmark(
+    val id: String,
+    val mediaId: String,
+    val mediaTitle: String,
+    val positionMs: Long,
+    val note: String,
+    val createdAtMs: Long
+)
+
+@Immutable
+data class SeriesGroup(
+    val seriesKey: String,
+    val title: String,
+    val coverUrl: String,
+    val bannerUrl: String,
+    val synopsis: String,
+    val genres: List<String>,
+    val studioOrGroup: String,
+    val sourceType: MediaSourceType,
+    val category: String,
+    val episodes: List<LibraryItem>,
+    val unwatchedCount: Int,
+    val resumeEpisode: LibraryItem,
+    val lastUpdatedMs: Long
+) {
+    val totalEpisodes: Int get() = episodes.size
+    val watchedCount: Int get() = episodes.count { it.isCompleted }
+}
+
+@Immutable
+data class FloatingReactionEvent(
+    val id: String,
+    val emoji: String,
+    val senderName: String,
+    val createdAtMs: Long = System.currentTimeMillis()
 )
 
 sealed interface UiState<out T> {
@@ -201,10 +499,10 @@ data class UserProfile(
     @DocumentId val id: String = "",
     val userId: String = "",
     val displayName: String = "Kuro Viewer",
-    val themePreset: String = KuroThemePreset.OBSIDIAN_VIOLET.name,
+    val themePreset: String = KuroThemePreset.MINT_OBSIDIAN.name,
     val audioReactiveGlow: Boolean = true,
     val lowEndMode: Boolean = false,
-    val subtitleFontSizeSp: Double = 18.0,
+    val subtitleFontSizeSp: Double = 19.0,
     val subtitleOffsetMs: Long = 0L,
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null
@@ -212,6 +510,7 @@ data class UserProfile(
 
 @Keep
 @IgnoreExtraProperties
+@Immutable
 data class LibraryItem(
     @DocumentId val id: String = "",
     val userId: String = "",
@@ -230,12 +529,24 @@ data class LibraryItem(
     val mediaKind: String = MediaKind.VIDEO.name,
     val lastPositionMs: Long = 0L,
     val durationMs: Long = 0L,
+    val category: String = "Watching",
+    val watched: Boolean = false,
+    val storageProfileId: String = "",
+    val storageObjectKey: String = "",
+    val updatedAtMs: Long = 0L,
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null
-)
+) {
+    val progressFraction: Float
+        get() = if (durationMs > 0L) (lastPositionMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f) else 0f
+
+    val isCompleted: Boolean
+        get() = watched || (durationMs > 0L && progressFraction >= 0.90f)
+}
 
 @Keep
 @IgnoreExtraProperties
+@Immutable
 data class CloudPlaylist(
     @DocumentId val id: String = "",
     val userId: String = "",
@@ -250,6 +561,7 @@ data class CloudPlaylist(
 
 @Keep
 @IgnoreExtraProperties
+@Immutable
 data class WatchRoom(
     @DocumentId val id: String = "",
     val hostUid: String = "",
@@ -286,6 +598,7 @@ data class WatchRoom(
 
 @Keep
 @IgnoreExtraProperties
+@Immutable
 data class RoomParticipant(
     @DocumentId val id: String = "",
     val userId: String = "",
@@ -315,6 +628,7 @@ data class EncryptedChatMessage(
     @ServerTimestamp val createdAt: Timestamp? = null
 )
 
+@Immutable
 data class DecryptedChatMessage(
     val id: String,
     val senderUid: String,
@@ -326,6 +640,7 @@ data class DecryptedChatMessage(
 
 @Keep
 @IgnoreExtraProperties
+@Immutable
 data class VoiceParticipant(
     @DocumentId val id: String = "",
     val userId: String = "",

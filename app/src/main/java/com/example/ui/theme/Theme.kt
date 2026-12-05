@@ -6,26 +6,127 @@ import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Shapes
 import androidx.compose.material3.darkColorScheme
+import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
 import com.example.data.model.KuroThemePreset
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
 
 val LocalLowEndMode = staticCompositionLocalOf { false }
-val LocalAudioEnergy = staticCompositionLocalOf { 0.25f }
 val LocalAudioReactiveEnabled = staticCompositionLocalOf { true }
+/**
+ * 120fps optimization: Audio energy is exposed as a StateFlow instead of a raw Float parameter
+ * on KuroTheme so 180ms playback ticks never trigger root-level Compose tree recompositions.
+ */
+val LocalAudioEnergyFlow = staticCompositionLocalOf<StateFlow<Float>> { MutableStateFlow(0.2f) }
 
 val KuroShapes = Shapes(
-    extraSmall = RoundedCornerShape(12.dp),
-    small = RoundedCornerShape(16.dp),
-    medium = RoundedCornerShape(24.dp),
-    large = RoundedCornerShape(28.dp),
-    extraLarge = RoundedCornerShape(32.dp)
+    extraSmall = RoundedCornerShape(10.dp),
+    small = RoundedCornerShape(14.dp),
+    medium = RoundedCornerShape(20.dp),
+    large = RoundedCornerShape(24.dp),
+    extraLarge = RoundedCornerShape(28.dp)
 )
 
 fun colorSchemeForPreset(preset: KuroThemePreset): ColorScheme = when (preset) {
+    KuroThemePreset.MINT_OBSIDIAN -> darkColorScheme(
+        primary = MintPrimary,
+        onPrimary = MintOnPrimary,
+        primaryContainer = MintPrimaryContainer,
+        onPrimaryContainer = MintOnPrimaryContainer,
+        secondary = MintSecondary,
+        onSecondary = MintOnSecondary,
+        secondaryContainer = MintSecondaryContainer,
+        onSecondaryContainer = MintOnSecondaryContainer,
+        tertiary = MintTertiary,
+        onTertiary = MintOnTertiary,
+        tertiaryContainer = MintTertiaryContainer,
+        onTertiaryContainer = MintOnTertiaryContainer,
+        background = MintObsidianCanvas,
+        onBackground = MintTextPrimary,
+        surface = MintObsidianSurface,
+        onSurface = MintTextPrimary,
+        surfaceVariant = MintObsidianSurfaceElevated,
+        onSurfaceVariant = MintTextSecondary,
+        surfaceContainerLowest = MintObsidianCanvas,
+        surfaceContainerLow = MintObsidianSurface,
+        surfaceContainer = MintObsidianSurfaceElevated,
+        surfaceContainerHigh = MintObsidianSurfaceHigh,
+        surfaceContainerHighest = MintObsidianSurfaceHighest,
+        outline = MintObsidianOutline,
+        outlineVariant = MintObsidianOutlineVariant,
+        error = ObsidianError,
+        onError = ObsidianOnError,
+        errorContainer = ObsidianErrorContainer,
+        onErrorContainer = ObsidianOnErrorContainer
+    )
+    KuroThemePreset.MINT_SLATE_LCD -> darkColorScheme(
+        primary = MintPrimary,
+        onPrimary = MintSlateOnPrimary,
+        primaryContainer = MintSlatePrimaryContainer,
+        onPrimaryContainer = MintOnPrimaryContainer,
+        secondary = MintSlateSecondary,
+        onSecondary = MintOnSecondary,
+        secondaryContainer = Color(0xFF1D4037),
+        onSecondaryContainer = MintOnSecondaryContainer,
+        tertiary = MintSlateTertiary,
+        onTertiary = MintOnTertiary,
+        tertiaryContainer = Color(0xFF1D404D),
+        onTertiaryContainer = MintOnTertiaryContainer,
+        background = MintSlateCanvas,
+        onBackground = MintSlateTextPrimary,
+        surface = MintSlateSurface,
+        onSurface = MintSlateTextPrimary,
+        surfaceVariant = MintSlateSurfaceElevated,
+        onSurfaceVariant = MintSlateTextSecondary,
+        surfaceContainerLowest = MintSlateCanvas,
+        surfaceContainerLow = MintSlateSurface,
+        surfaceContainer = MintSlateSurfaceElevated,
+        surfaceContainerHigh = MintSlateSurfaceHigh,
+        surfaceContainerHighest = MintSlateSurfaceHighest,
+        outline = MintSlateOutline,
+        outlineVariant = MintSlateOutlineVariant,
+        error = ObsidianError,
+        onError = ObsidianOnError,
+        errorContainer = ObsidianErrorContainer,
+        onErrorContainer = ObsidianOnErrorContainer
+    )
+    KuroThemePreset.MINT_DAYLIGHT -> lightColorScheme(
+        primary = MintDaylightPrimary,
+        onPrimary = MintDaylightOnPrimary,
+        primaryContainer = MintDaylightPrimaryContainer,
+        onPrimaryContainer = MintDaylightOnPrimaryContainer,
+        secondary = MintDaylightSecondary,
+        onSecondary = Color.White,
+        secondaryContainer = Color(0xFFD2F3EC),
+        onSecondaryContainer = Color(0xFF062924),
+        tertiary = MintDaylightTertiary,
+        onTertiary = Color.White,
+        tertiaryContainer = Color(0xFFCDEEF7),
+        onTertiaryContainer = Color(0xFF062530),
+        background = MintDaylightCanvas,
+        onBackground = MintDaylightTextPrimary,
+        surface = MintDaylightSurface,
+        onSurface = MintDaylightTextPrimary,
+        surfaceVariant = MintDaylightSurfaceElevated,
+        onSurfaceVariant = MintDaylightTextSecondary,
+        surfaceContainerLowest = MintDaylightSurface,
+        surfaceContainerLow = MintDaylightCanvas,
+        surfaceContainer = MintDaylightSurfaceElevated,
+        surfaceContainerHigh = MintDaylightSurfaceHigh,
+        surfaceContainerHighest = Color(0xFFC3E4DA),
+        outline = MintDaylightOutline,
+        outlineVariant = MintDaylightOutlineVariant,
+        error = Color(0xFFBA1A1A),
+        onError = Color.White,
+        errorContainer = Color(0xFFFFDAD6),
+        onErrorContainer = Color(0xFF410002)
+    )
     KuroThemePreset.OBSIDIAN_VIOLET -> darkColorScheme(
         primary = VioletPrimary,
         onPrimary = VioletOnPrimary,
@@ -185,24 +286,24 @@ fun colorSchemeForPreset(preset: KuroThemePreset): ColorScheme = when (preset) {
 
 @Composable
 fun KuroTheme(
-    preset: KuroThemePreset = KuroThemePreset.OBSIDIAN_VIOLET,
+    preset: KuroThemePreset = KuroThemePreset.MINT_OBSIDIAN,
     lowEndMode: Boolean = false,
     audioReactiveEnabled: Boolean = true,
-    audioEnergy: Float = 0.25f,
+    audioEnergyFlow: StateFlow<Float>? = null,
     content: @Composable () -> Unit
 ) {
-    val scheme = colorSchemeForPreset(preset)
+    val scheme = remember(preset) { colorSchemeForPreset(preset) }
+    val fallbackEnergyFlow = remember { MutableStateFlow(0.2f) }
     CompositionLocalProvider(
         LocalLowEndMode provides lowEndMode,
         LocalAudioReactiveEnabled provides audioReactiveEnabled,
-        LocalAudioEnergy provides audioEnergy
+        LocalAudioEnergyFlow provides (audioEnergyFlow ?: fallbackEnergyFlow)
     ) {
         MaterialTheme(
             colorScheme = scheme,
             typography = KuroTypography,
             shapes = KuroShapes
         ) {
-            // Ensure default LocalContentColor is ALWAYS high-contrast light text on dark Obsidian surfaces
             CompositionLocalProvider(
                 LocalContentColor provides scheme.onBackground,
                 content = content

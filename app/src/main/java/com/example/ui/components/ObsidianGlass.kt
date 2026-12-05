@@ -1,11 +1,5 @@
 package com.example.ui.components
 
-import android.os.Build
-import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.core.Spring
-import androidx.compose.animation.core.animateDpAsState
-import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.spring
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -14,50 +8,49 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
-import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
-import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import com.example.ui.theme.LocalAudioEnergy
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.ui.theme.LocalAudioEnergyFlow
 import com.example.ui.theme.LocalAudioReactiveEnabled
 import com.example.ui.theme.LocalLowEndMode
-import com.example.ui.theme.ObsidianGlassBorder
 import kotlin.math.abs
 import kotlin.math.sin
 
 /**
- * Dynamic Obsidian Glass ambient backdrop synced to real-time audio rhythm energy.
- * Automatically simplifies into a flat dark gradient when Low-End Device Optimization is active.
+ * 120fps-optimized Obsidian backdrop:
+ * - Caches radial gradient brushes in drawWithCache (zero per-frame Brush allocations).
+ * - Only reads live audioEnergy inside an isolated leaf Canvas draw phase so the rest of the
+ *   navigation tree never recomposes on playback ticks.
  */
 @Composable
 fun AudioReactiveBackdrop(
@@ -66,96 +59,94 @@ fun AudioReactiveBackdrop(
 ) {
     val lowEnd = LocalLowEndMode.current
     val reactive = LocalAudioReactiveEnabled.current
-    val rawEnergy = LocalAudioEnergy.current
-    val smoothEnergy by animateFloatAsState(
-        targetValue = if (reactive && !lowEnd) rawEnergy else 0.18f,
-        animationSpec = spring(dampingRatio = 0.78f, stiffness = Spring.StiffnessLow),
-        label = "audio_glow_energy"
-    )
-    val primary = MaterialTheme.colorScheme.primary
-    val secondary = MaterialTheme.colorScheme.secondary
-    val bg = MaterialTheme.colorScheme.background
+    val scheme = MaterialTheme.colorScheme
 
-    CompositionLocalProvider(LocalContentColor provides MaterialTheme.colorScheme.onBackground) {
-        Box(modifier = modifier.fillMaxSize().background(bg)) {
-            if (!lowEnd) {
-                Canvas(modifier = Modifier.fillMaxSize()) {
-                    val radius1 = size.minDimension * (0.68f + smoothEnergy * 0.34f)
-                    val radius2 = size.minDimension * (0.52f + smoothEnergy * 0.28f)
-                    drawCircle(
-                        brush = Brush.radialGradient(
-                            colors = listOf(
-                                primary.copy(alpha = (0.14f + smoothEnergy * 0.18f).coerceAtMost(0.36f)),
-                                Color.Transparent
-                            ),
-                            center = Offset(size.width * 0.18f, size.height * 0.12f),
-                            radius = radius1
-                        ),
-                        radius = radius1,
-                        center = Offset(size.width * 0.18f, size.height * 0.12f)
-                    )
-                    drawCircle(
-                        brush = Brush.radialGradient(
-                            colors = listOf(
-                                secondary.copy(alpha = (0.10f + smoothEnergy * 0.15f).coerceAtMost(0.30f)),
-                                Color.Transparent
-                            ),
-                            center = Offset(size.width * 0.86f, size.height * 0.76f),
-                            radius = radius2
-                        ),
-                        radius = radius2,
-                        center = Offset(size.width * 0.86f, size.height * 0.76f)
-                    )
-                }
-            }
-            content()
+    Box(
+        modifier = modifier
+            .fillMaxSize()
+            .background(scheme.background)
+    ) {
+        if (!lowEnd && reactive) {
+            AudioGlowLayer(
+                primary = scheme.primary,
+                secondary = scheme.secondary,
+                modifier = Modifier.fillMaxSize()
+            )
         }
+        content()
     }
 }
 
+@Composable
+private fun AudioGlowLayer(
+    primary: Color,
+    secondary: Color,
+    modifier: Modifier = Modifier
+) {
+    val energyFlow = LocalAudioEnergyFlow.current
+    val energy by energyFlow.collectAsStateWithLifecycle()
+
+    Spacer(
+        modifier = modifier.drawWithCache {
+            val topCenter = Offset(size.width * 0.16f, size.height * 0.08f)
+            val bottomCenter = Offset(size.width * 0.86f, size.height * 0.88f)
+            val topRadius = size.maxDimension * 0.56f
+            val bottomRadius = size.maxDimension * 0.46f
+            val primaryBrush = Brush.radialGradient(
+                colors = listOf(primary.copy(alpha = 0.20f), Color.Transparent),
+                center = topCenter,
+                radius = topRadius
+            )
+            val secondaryBrush = Brush.radialGradient(
+                colors = listOf(secondary.copy(alpha = 0.14f), Color.Transparent),
+                center = bottomCenter,
+                radius = bottomRadius
+            )
+            onDrawBehind {
+                val boost = (0.45f + energy * 0.55f).coerceIn(0.35f, 1f)
+                drawCircle(
+                    brush = primaryBrush,
+                    radius = topRadius,
+                    center = topCenter,
+                    alpha = boost
+                )
+                drawCircle(
+                    brush = secondaryBrush,
+                    radius = bottomRadius,
+                    center = bottomCenter,
+                    alpha = boost * 0.85f
+                )
+            }
+        }
+    )
+}
+
 /**
- * Rounded frosted Obsidian Glass container with luminous 1dp top-lit border
- * and guaranteed high-contrast `LocalContentColor`.
+ * High-performance 120fps Glass Card:
+ * Uses crisp solid/tonal surfaces + hairline mint/outline border with zero per-item RenderEffect blur
+ * or per-frame gradient allocations, keeping LazyColumn scrolling locked at 120Hz.
  */
 @Composable
 fun GlassCard(
     modifier: Modifier = Modifier,
-    shape: Shape = RoundedCornerShape(28.dp),
-    containerColor: Color = MaterialTheme.colorScheme.surface.copy(alpha = 0.80f),
-    borderColor: Color = ObsidianGlassBorder,
-    contentPadding: PaddingValues = PaddingValues(18.dp),
+    shape: Shape = RoundedCornerShape(22.dp),
+    containerColor: Color = MaterialTheme.colorScheme.surface,
+    borderColor: Color = MaterialTheme.colorScheme.outline.copy(alpha = 0.48f),
+    contentPadding: PaddingValues = PaddingValues(16.dp),
     onClick: (() -> Unit)? = null,
     content: @Composable BoxScope.() -> Unit
 ) {
-    val lowEnd = LocalLowEndMode.current
-    val resolvedFill = if (lowEnd) MaterialTheme.colorScheme.surface else containerColor
-    val baseMod = modifier
-        .clip(shape)
-        .background(
-            Brush.verticalGradient(
-                listOf(
-                    resolvedFill.copy(alpha = (resolvedFill.alpha + 0.08f).coerceAtMost(1f)),
-                    resolvedFill
-                )
-            )
-        )
-        .border(BorderStroke(1.dp, borderColor), shape)
-        .let { m -> if (onClick != null) m.clickable(onClick = onClick) else m }
+    val clickableMod = if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier
 
-    CompositionLocalProvider(LocalContentColor provides MaterialTheme.colorScheme.onSurface) {
-        Box(modifier = baseMod.padding(contentPadding), content = content)
-    }
-}
-
-/**
- * Decorative frosted blur layer applied behind headers/banners on API 31+ when Low-End Mode is off.
- */
-fun Modifier.obsidianBlur(radius: Dp = 18.dp, lowEndMode: Boolean): Modifier {
-    return if (!lowEndMode && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-        this.blur(radius)
-    } else {
-        this
-    }
+    Box(
+        modifier = modifier
+            .clip(shape)
+            .background(containerColor)
+            .border(BorderStroke(1.dp, borderColor), shape)
+            .then(clickableMod)
+            .padding(contentPadding),
+        content = content
+    )
 }
 
 @Composable
@@ -164,140 +155,136 @@ fun GlassTagPill(
     modifier: Modifier = Modifier,
     accent: Color = MaterialTheme.colorScheme.primary
 ) {
-    Surface(
-        modifier = modifier,
-        shape = RoundedCornerShape(50),
-        color = accent.copy(alpha = 0.16f),
-        border = BorderStroke(1.dp, accent.copy(alpha = 0.35f))
+    Box(
+        modifier = modifier
+            .clip(CircleShape)
+            .background(accent.copy(alpha = 0.14f))
+            .border(BorderStroke(1.dp, accent.copy(alpha = 0.32f)), CircleShape)
+            .padding(horizontal = 9.dp, vertical = 3.dp),
+        contentAlignment = Alignment.Center
     ) {
         Text(
             text = text,
-            style = MaterialTheme.typography.labelMedium,
+            style = MaterialTheme.typography.labelSmall,
             color = accent,
-            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
         )
     }
 }
 
-data class NavTabItem(
+data class FloatingNavItem(
     val route: String,
     val label: String,
-    val selectedIcon: ImageVector,
-    val unselectedIcon: ImageVector,
+    val icon: ImageVector,
     val testTag: String
 )
 
 /**
- * Floating ultra-rounded Obsidian Glass bottom pill navigation bar.
- * Strictly respects WindowInsets.navigationBars so gesture pills never overlap icons.
+ * Slim, crisp floating Mint Obsidian / Mint Slate navigation dock (zero layout thrash at 120Hz).
  */
 @Composable
-fun KuroFloatingNavBar(
-    tabs: List<NavTabItem>,
+fun FloatingGlassNavBar(
+    items: List<FloatingNavItem>,
     selectedRoute: String,
     onSelect: (String) -> Unit,
     modifier: Modifier = Modifier
 ) {
-    Box(
+    val scheme = MaterialTheme.colorScheme
+    Row(
         modifier = modifier
             .fillMaxWidth()
-            .navigationBarsPadding()
-            .padding(horizontal = 20.dp, vertical = 12.dp),
-        contentAlignment = Alignment.Center
+            .padding(horizontal = 14.dp, vertical = 10.dp)
+            .clip(RoundedCornerShape(28.dp))
+            .background(scheme.surfaceContainerHigh.copy(alpha = 0.96f))
+            .border(
+                BorderStroke(1.dp, scheme.primary.copy(alpha = 0.22f)),
+                RoundedCornerShape(28.dp)
+            )
+            .padding(horizontal = 6.dp, vertical = 6.dp),
+        horizontalArrangement = Arrangement.SpaceEvenly,
+        verticalAlignment = Alignment.CenterVertically
     ) {
-        Surface(
-            shape = RoundedCornerShape(32.dp),
-            color = MaterialTheme.colorScheme.surface.copy(alpha = 0.88f),
-            border = BorderStroke(1.dp, ObsidianGlassBorder),
-            tonalElevation = 8.dp,
-            shadowElevation = 16.dp
-        ) {
+        items.forEach { item ->
+            val selected = item.route == selectedRoute
+            val bgColor = if (selected) scheme.primary.copy(alpha = 0.16f) else Color.Transparent
+            val tint = if (selected) scheme.primary else scheme.onSurfaceVariant
+
             Row(
                 modifier = Modifier
-                    .padding(horizontal = 8.dp, vertical = 6.dp),
-                horizontalArrangement = Arrangement.spacedBy(4.dp),
-                verticalAlignment = Alignment.CenterVertically
+                    .testTag(item.testTag)
+                    .height(48.dp)
+                    .clip(RoundedCornerShape(22.dp))
+                    .background(bgColor)
+                    .clickable { onSelect(item.route) }
+                    .padding(horizontal = if (selected) 14.dp else 11.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.Center
             ) {
-                tabs.forEach { tab ->
-                    val isSelected = tab.route == selectedRoute
-                    val pillColor by animateColorAsState(
-                        targetValue = if (isSelected) MaterialTheme.colorScheme.primary.copy(alpha = 0.22f) else Color.Transparent,
-                        animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
-                        label = "nav_pill_color"
+                Icon(
+                    imageVector = item.icon,
+                    contentDescription = item.label,
+                    tint = tint,
+                    modifier = Modifier.size(21.dp)
+                )
+                if (selected) {
+                    Spacer(Modifier.width(6.dp))
+                    Text(
+                        text = item.label,
+                        style = MaterialTheme.typography.labelLarge,
+                        color = tint,
+                        maxLines = 1
                     )
-                    val contentColor by animateColorAsState(
-                        targetValue = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                        label = "nav_content_color"
-                    )
-                    val horizontalPad by animateDpAsState(
-                        targetValue = if (isSelected) 16.dp else 12.dp,
-                        animationSpec = spring(dampingRatio = 0.75f, stiffness = Spring.StiffnessMedium),
-                        label = "nav_pad"
-                    )
-
-                    Row(
-                        modifier = Modifier
-                            .testTag(tab.testTag)
-                            .minimumInteractiveComponentSize()
-                            .clip(RoundedCornerShape(24.dp))
-                            .background(pillColor)
-                            .clickable { onSelect(tab.route) }
-                            .padding(horizontal = horizontalPad, vertical = 10.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.Center
-                    ) {
-                        Icon(
-                            imageVector = if (isSelected) tab.selectedIcon else tab.unselectedIcon,
-                            contentDescription = tab.label,
-                            tint = contentColor,
-                            modifier = Modifier.size(22.dp)
-                        )
-                        if (isSelected) {
-                            Spacer(Modifier.width(6.dp))
-                            Text(
-                                text = tab.label,
-                                style = MaterialTheme.typography.labelLarge,
-                                color = contentColor
-                            )
-                        }
-                    }
                 }
             }
         }
     }
 }
 
+/**
+ * Draw-phase-only 120fps audio spectrum bars (zero per-bar animateDpAsState relayouts).
+ */
 @Composable
 fun AudioSpectrumBars(
     energy: Float,
-    barCount: Int = 7,
     modifier: Modifier = Modifier,
-    color: Color = MaterialTheme.colorScheme.primary
+    barCount: Int = 5,
+    maxHeight: Dp = 20.dp
 ) {
-    Row(
-        modifier = modifier.height(26.dp),
-        horizontalArrangement = Arrangement.spacedBy(4.dp),
-        verticalAlignment = Alignment.CenterVertically
+    val primary = MaterialTheme.colorScheme.primary
+    val secondary = MaterialTheme.colorScheme.secondary
+
+    Canvas(
+        modifier = modifier
+            .width((barCount * 7).dp)
+            .height(maxHeight)
     ) {
+        val barWidth = 3.5.dp.toPx()
+        val gap = if (barCount > 1) {
+            ((size.width - barWidth * barCount) / (barCount - 1)).coerceAtLeast(2f)
+        } else 0f
+        val minBarH = 4.dp.toPx()
+        val radius = CornerRadius(barWidth / 2f, barWidth / 2f)
+
         for (i in 0 until barCount) {
-            val weight = abs(sin((i + 1) * 1.15f + energy * 5.2f)).coerceIn(0.2f, 1f)
-            val targetH = (6f + 20f * energy * weight).dp
-            val animH by animateDpAsState(
-                targetValue = targetH,
-                animationSpec = spring(dampingRatio = 0.65f, stiffness = Spring.StiffnessMedium),
-                label = "bar_$i"
-            )
-            Box(
-                modifier = Modifier
-                    .width(4.dp)
-                    .height(animH)
-                    .clip(CircleShape)
-                    .background(
-                        Brush.verticalGradient(
-                            listOf(color, MaterialTheme.colorScheme.secondary)
-                        )
-                    )
+            val wave = abs(sin((energy * 6.28f) + i * 0.92f))
+            val frac = (0.22f + wave * energy * 0.78f).coerceIn(0.18f, 1f)
+            val barH = (minBarH + (size.height - minBarH) * frac).coerceAtMost(size.height)
+            val x = i * (barWidth + gap)
+            val y = (size.height - barH) / 2f
+            val color = if (i % 2 == 0) primary else secondary
+            drawRoundRect(
+                color = color,
+                topLeft = Offset(x, y),
+                size = Size(barWidth, barH),
+                cornerRadius = radius
             )
         }
     }
 }
+
+/**
+ * Kept as no-op for backward compatibility — heavy RenderEffect blur inside scrolling lists
+ * caused frame drops on 120Hz displays and has been replaced with crisp tonal surfaces.
+ */
+fun Modifier.obsidianBlur(radius: Dp, enabled: Boolean): Modifier = this

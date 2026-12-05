@@ -1,10 +1,13 @@
 package com.example.media
 
 import android.content.Context
+import android.media.audiofx.Equalizer
+import android.media.audiofx.LoudnessEnhancer
 import android.media.audiofx.Visualizer
 import android.net.Uri
 import android.util.Log
 import androidx.annotation.OptIn
+import androidx.compose.runtime.Immutable
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
@@ -12,6 +15,7 @@ import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.TrackSelectionOverride
 import androidx.media3.common.Tracks
+import androidx.media3.common.VideoSize
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DataSource
 import androidx.media3.datasource.DefaultDataSource
@@ -25,6 +29,7 @@ import androidx.media3.exoplayer.SeekParameters
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.exoplayer.upstream.DefaultLoadErrorHandlingPolicy
 import androidx.media3.exoplayer.upstream.LoadErrorHandlingPolicy
+import com.example.data.model.AudioEqPreset
 import com.example.data.model.ServerConfig
 import com.example.data.model.TranscodeProfile
 import com.example.data.r2.R2PlaybackUrlResolver
@@ -42,8 +47,10 @@ import okhttp3.OkHttpClient
 import java.net.URLEncoder
 import java.util.concurrent.TimeUnit
 import kotlin.math.abs
+import kotlin.math.roundToLong
 import kotlin.math.sin
 
+@Immutable
 data class AudioTrackOption(
     val groupIndex: Int,
     val trackIndex: Int,
@@ -51,6 +58,7 @@ data class AudioTrackOption(
     val selected: Boolean
 )
 
+@Immutable
 data class SubtitleTrackOption(
     val groupIndex: Int,
     val trackIndex: Int,
@@ -58,6 +66,19 @@ data class SubtitleTrackOption(
     val selected: Boolean
 )
 
+@Immutable
+data class PlayerTelemetry(
+    val videoWidth: Int = 0,
+    val videoHeight: Int = 0,
+    val videoFps: Float = 24f,
+    val videoCodec: String = "—",
+    val audioCodec: String = "—",
+    val bitrateKbps: Int = 0,
+    val bufferedPercent: Int = 0,
+    val droppedFrames: Int = 0
+)
+
+@Immutable
 data class PlayerUiSnapshot(
     val mediaId: String = "",
     val title: String = "",
@@ -76,20 +97,28 @@ data class PlayerUiSnapshot(
     val subtitlesEnabled: Boolean = true,
     val embeddedSubtitleText: String = "",
     val errorMessage: String? = null,
-    val audioEnergy: Float = 0.25f,
     val isOfflineVault: Boolean = false,
     val isR2SharedStream: Boolean = false,
-    val isLocalDirectSync: Boolean = false
+    val isLocalDirectSync: Boolean = false,
+    val videoWidth: Int = 0,
+    val videoHeight: Int = 0,
+    val loopPointAMs: Long? = null,
+    val loopPointBMs: Long? = null,
+    val sleepTimerRemainingMs: Long = 0L,
+    val eqPreset: AudioEqPreset = AudioEqPreset.FLAT,
+    val volumeBoostPercent: Int = 100,
+    val audioDelayMs: Long = 0L,
+    val telemetry: PlayerTelemetry = PlayerTelemetry()
 )
 
 /**
- * Manages Jetpack Media3 ExoPlayer with:
- * - Direct Cloudflare R2 presigned watch-party streaming (`kuror2://`) with seamless URL renewal
- * - Cloudflare R2 static & VPS JWT Bearer authentication headers (auto-skipped on S3 SigV4 URLs)
+ * Manages Jetpack Media3 ExoPlayer for Kuro v1.0002 with:
+ * - Decoupled 120fps `audioEnergyFlow` so glow & spectrum animations never trigger root UI recomposition
+ * - Direct S3 / Cloudflare R2 presigned streaming + `kuror2://` seamless URL renewal
  * - AES-256-GCM Encrypted Offline Vault playback (`kurovault://`)
- * - Hardware acceleration & Low-End Device buffer optimization
- * - VPS high-resolution audio transcode & P2P magnet relay URL routing
- * - Real-time audio rhythm energy feed for Obsidian Ambient Glow
+ * - Hardware Multi-Band Equalizer + LoudnessEnhancer Night Boost (100%..200%)
+ * - Precision A-B Loop Repeat, Frame-by-Frame Stepping, and Sleep Timer with 5s Audio Fade-Out
+ * - Live Codec/FPS/Bitrate/Buffer Telemetry ("Stats for Nerds")
  */
 @OptIn(UnstableApi::class)
 class KuroPlayerController(
@@ -101,15 +130,26 @@ class KuroPlayerController(
     private val _state = MutableStateFlow(PlayerUiSnapshot())
     val state: StateFlow<PlayerUiSnapshot> = _state.asStateFlow()
 
+    /** Isolated high-frequency rhythm flow read only by draw-phase ambient glow & spectrum canvases. */
+    private val _audioEnergyFlow = MutableStateFlow(0.22f)
+    val audioEnergyFlow: StateFlow<Float> = _audioEnergyFlow.asStateFlow()
+
+    var onMediaEnded: (() -> Unit)? = null
+
     private var player: ExoPlayer? = null
     private var visualizer: Visualizer? = null
+    private var equalizer: Equalizer? = null
+    private var loudnessEnhancer: LoudnessEnhancer? = null
     private var tickerJob: Job? = null
     private var r2RefreshJob: Job? = null
+    private var sleepTimerJob: Job? = null
     private var currentJwt: String = ""
     private var currentServerConfig: ServerConfig = ServerConfig()
     private var lowEndMode: Boolean = false
     private var hardwareAccel: Boolean = true
     private var pulsePhase = 0f
+    private var currentEqPreset: AudioEqPreset = AudioEqPreset.FLAT
+    private var currentBoostPercent: Int = 100
 
     fun getOrCreatePlayer(): ExoPlayer {
         player?.let { return it }
@@ -153,7 +193,7 @@ class KuroPlayerController(
     }
 
     private fun rebuildPlayer(): ExoPlayer {
-        releaseVisualizer()
+        releaseAudioEffects()
         player?.release()
 
         val okHttp = OkHttpClient.Builder()
@@ -174,7 +214,7 @@ class KuroPlayerController(
             .build()
 
         val httpFactory = OkHttpDataSource.Factory(okHttp)
-            .setUserAgent("KuroPlayer/1.0 (Android; Media3)")
+            .setUserAgent("KuroPlayer/1.0002 (Android; Media3)")
         val defaultFactory = DefaultDataSource.Factory(context, httpFactory)
         val vaultFactory = vaultRepository.createDataSourceFactory()
         val r2ResolvingFactory = r2PlaybackUrlResolver?.let { resolver ->
@@ -194,7 +234,6 @@ class KuroPlayerController(
                 val httpErr = loadErrorInfo.exception as? HttpDataSource.InvalidResponseCodeException
                 val activeRef = R2PlaybackUrlResolver.parseKuroR2Uri(_state.value.sourceUrl)
                 if (activeRef != null && httpErr != null && (httpErr.responseCode == 403 || httpErr.responseCode == 401)) {
-                    // Presigned R2 GET URL expired mid-session: evict cached URL and retry at same byte offset
                     if (loadErrorInfo.errorCount <= 2) {
                         r2PlaybackUrlResolver?.invalidate(activeRef.roomCode, activeRef.mediaId)
                         return 300L
@@ -247,7 +286,7 @@ class KuroPlayerController(
             override fun onIsPlayingChanged(isPlaying: Boolean) {
                 _state.value = _state.value.copy(isPlaying = isPlaying)
                 if (isPlaying) {
-                    attachVisualizerSafe(exo.audioSessionId)
+                    attachAudioEffectsSafe(exo.audioSessionId)
                 }
             }
 
@@ -256,13 +295,44 @@ class KuroPlayerController(
                     isBuffering = playbackState == Player.STATE_BUFFERING,
                     durationMs = exo.duration.coerceAtLeast(0L)
                 )
+                if (playbackState == Player.STATE_ENDED) {
+                    onMediaEnded?.invoke()
+                }
+            }
+
+            override fun onVideoSizeChanged(videoSize: VideoSize) {
+                if (videoSize.width > 0 && videoSize.height > 0) {
+                    _state.value = _state.value.copy(
+                        videoWidth = videoSize.width,
+                        videoHeight = videoSize.height,
+                        telemetry = _state.value.telemetry.copy(
+                            videoWidth = videoSize.width,
+                            videoHeight = videoSize.height
+                        )
+                    )
+                }
             }
 
             override fun onTracksChanged(tracks: Tracks) {
                 val audioOptions = mutableListOf<AudioTrackOption>()
                 val subOptions = mutableListOf<SubtitleTrackOption>()
+                var selectedVideoCodec = _state.value.telemetry.videoCodec
+                var selectedVideoFps = _state.value.telemetry.videoFps
+                var selectedAudioCodec = _state.value.telemetry.audioCodec
+                var totalBitrate = 0
+
                 tracks.groups.forEachIndexed { gIdx, group ->
                     when (group.type) {
+                        C.TRACK_TYPE_VIDEO -> {
+                            for (tIdx in 0 until group.length) {
+                                if (group.isTrackSelected(tIdx)) {
+                                    val fmt = group.getTrackFormat(tIdx)
+                                    selectedVideoCodec = fmt.codecs ?: fmt.sampleMimeType?.substringAfter('/')?.uppercase() ?: "VIDEO"
+                                    if (fmt.frameRate > 0f) selectedVideoFps = fmt.frameRate
+                                    if (fmt.bitrate > 0) totalBitrate += fmt.bitrate
+                                }
+                            }
+                        }
                         C.TRACK_TYPE_AUDIO -> {
                             for (tIdx in 0 until group.length) {
                                 val format = group.getTrackFormat(tIdx)
@@ -271,12 +341,17 @@ class KuroPlayerController(
                                 val rate = if (format.sampleRate > 0) "${format.sampleRate / 1000}kHz" else ""
                                 val codec = format.codecs ?: format.sampleMimeType?.substringAfter('/') ?: "Audio"
                                 val label = listOf(lang, codec, ch, rate).filter { it.isNotBlank() }.joinToString(" • ")
+                                val isSel = group.isTrackSelected(tIdx)
+                                if (isSel) {
+                                    selectedAudioCodec = label
+                                    if (format.bitrate > 0) totalBitrate += format.bitrate
+                                }
                                 audioOptions.add(
                                     AudioTrackOption(
                                         groupIndex = gIdx,
                                         trackIndex = tIdx,
                                         label = label,
-                                        selected = group.isTrackSelected(tIdx)
+                                        selected = isSel
                                     )
                                 )
                             }
@@ -302,7 +377,13 @@ class KuroPlayerController(
                 }
                 _state.value = _state.value.copy(
                     audioTracks = audioOptions,
-                    subtitleTracks = subOptions
+                    subtitleTracks = subOptions,
+                    telemetry = _state.value.telemetry.copy(
+                        videoCodec = selectedVideoCodec,
+                        videoFps = selectedVideoFps,
+                        audioCodec = selectedAudioCodec,
+                        bitrateKbps = if (totalBitrate > 0) totalBitrate / 1000 else _state.value.telemetry.bitrateKbps
+                    )
                 )
             }
 
@@ -329,10 +410,6 @@ class KuroPlayerController(
         return exo
     }
 
-    /**
-     * Resolves Cloudflare R2 paths, P2P magnet URIs (routed to configured P2P/VPS bridge),
-     * VPS high-res audio transcoding profiles, or local `kurovault://` URIs.
-     */
     fun resolveStreamUrl(rawUrl: String, profile: TranscodeProfile = _state.value.transcodeProfile): String {
         val trimmed = rawUrl.trim()
         if (trimmed.startsWith("kurovault://") ||
@@ -385,7 +462,9 @@ class KuroPlayerController(
             embeddedSubtitleText = "",
             isOfflineVault = isVault,
             isR2SharedStream = r2Ref != null,
-            isLocalDirectSync = isLocalDirectSync
+            isLocalDirectSync = isLocalDirectSync,
+            loopPointAMs = null,
+            loopPointBMs = null
         )
 
         if (resolvedUrl.startsWith("magnet:", ignoreCase = true)) {
@@ -398,6 +477,7 @@ class KuroPlayerController(
         scheduleProactiveR2Refresh(r2Ref)
 
         val exo = getOrCreatePlayer()
+        exo.volume = 1f
         val mediaItem = MediaItem.fromUri(Uri.parse(resolvedUrl))
         exo.setMediaItem(mediaItem)
         exo.prepare()
@@ -460,6 +540,82 @@ class KuroPlayerController(
             .setOverrideForType(TrackSelectionOverride(group.mediaTrackGroup, listOf(trackIndex)))
             .build()
     }
+
+    fun setEqPreset(preset: AudioEqPreset) {
+        currentEqPreset = preset
+        _state.value = _state.value.copy(eqPreset = preset)
+        applyEqPresetToHardware(preset)
+    }
+
+    fun setVolumeBoostPercent(percent: Int) {
+        val clamped = percent.coerceIn(100, 200)
+        currentBoostPercent = clamped
+        _state.value = _state.value.copy(volumeBoostPercent = clamped)
+        applyLoudnessBoostToHardware(clamped)
+    }
+
+    fun setAudioDelayMs(delayMs: Long) {
+        val clamped = delayMs.coerceIn(-5000L, 5000L)
+        _state.value = _state.value.copy(audioDelayMs = clamped)
+    }
+
+    // ─── A-B Loop Repeat ───
+    fun setLoopPointA(posMs: Long = _state.value.positionMs) {
+        val curB = _state.value.loopPointBMs
+        _state.value = _state.value.copy(
+            loopPointAMs = posMs.coerceAtLeast(0L),
+            loopPointBMs = if (curB != null && curB <= posMs) null else curB
+        )
+    }
+
+    fun setLoopPointB(posMs: Long = _state.value.positionMs) {
+        val curA = _state.value.loopPointAMs ?: 0L
+        if (posMs <= curA + 250L) return
+        _state.value = _state.value.copy(loopPointAMs = curA, loopPointBMs = posMs)
+    }
+
+    fun clearAbLoop() {
+        _state.value = _state.value.copy(loopPointAMs = null, loopPointBMs = null)
+    }
+
+    // ─── Frame-by-Frame Precision Stepping ───
+    fun stepFrame(forward: Boolean) {
+        val exo = player ?: return
+        if (exo.isPlaying) exo.pause()
+        val fps = _state.value.telemetry.videoFps.coerceIn(12f, 120f)
+        val frameMs = (1000.0 / fps.toDouble()).roundToLong().coerceAtLeast(16L)
+        val delta = if (forward) frameMs else -frameMs
+        seekTo(exo.currentPosition + delta)
+    }
+
+    // ─── Sleep Timer with 5-Second Smooth Audio Fade-Out ───
+    fun startSleepTimer(minutes: Int) {
+        sleepTimerJob?.cancel()
+        if (minutes <= 0) {
+            player?.volume = 1f
+            _state.value = _state.value.copy(sleepTimerRemainingMs = 0L)
+            return
+        }
+        val endMs = System.currentTimeMillis() + minutes * 60_000L
+        sleepTimerJob = scope.launch(Dispatchers.Main) {
+            while (isActive) {
+                val remaining = (endMs - System.currentTimeMillis()).coerceAtLeast(0L)
+                _state.value = _state.value.copy(sleepTimerRemainingMs = remaining)
+                if (remaining in 1L..5_000L) {
+                    player?.volume = (remaining / 5_000f).coerceIn(0.05f, 1f)
+                }
+                if (remaining <= 0L) {
+                    player?.pause()
+                    player?.volume = 1f
+                    _state.value = _state.value.copy(sleepTimerRemainingMs = 0L)
+                    break
+                }
+                delay(if (remaining <= 6_000L) 200L else 1_000L)
+            }
+        }
+    }
+
+    fun cancelSleepTimer() = startSleepTimer(0)
 
     private fun scheduleProactiveR2Refresh(ref: com.example.data.r2.KuroR2MediaRef?) {
         r2RefreshJob?.cancel()
@@ -531,46 +687,99 @@ class KuroPlayerController(
         _state.value = _state.value.copy(errorMessage = null)
     }
 
-    private fun attachVisualizerSafe(audioSessionId: Int) {
-        if (lowEndMode || audioSessionId == C.AUDIO_SESSION_ID_UNSET || audioSessionId == 0) return
-        try {
-            releaseVisualizer()
-            val vis = Visualizer(audioSessionId).apply {
-                captureSize = Visualizer.getCaptureSizeRange()[0]
-                setDataCaptureListener(
-                    object : Visualizer.OnDataCaptureListener {
-                        override fun onWaveFormDataCapture(v: Visualizer?, waveform: ByteArray?, rate: Int) {
-                            if (waveform == null || waveform.isEmpty()) return
-                            var sum = 0.0
-                            for (b in waveform) {
-                                val centered = (b.toInt() and 0xFF) - 128
-                                sum += abs(centered)
-                            }
-                            val rms = ((sum / waveform.size) / 64.0).toFloat().coerceIn(0.1f, 1f)
-                            _state.value = _state.value.copy(audioEnergy = rms)
-                        }
-                        override fun onFftDataCapture(v: Visualizer?, fft: ByteArray?, rate: Int) = Unit
-                    },
-                    Visualizer.getMaxCaptureRate() / 4,
-                    true,
-                    false
-                )
-                enabled = true
+    private fun attachAudioEffectsSafe(audioSessionId: Int) {
+        if (audioSessionId == C.AUDIO_SESSION_ID_UNSET || audioSessionId == 0) return
+
+        // Hardware Equalizer
+        if (equalizer == null) {
+            runCatching {
+                equalizer = Equalizer(0, audioSessionId).apply { enabled = true }
+                applyEqPresetToHardware(currentEqPreset)
             }
-            visualizer = vis
-        } catch (_: Exception) {
-            // Devices without RECORD_AUDIO permission fall back to smooth playback rhythm envelope
+        }
+        // LoudnessEnhancer Night Boost
+        if (loudnessEnhancer == null) {
+            runCatching {
+                loudnessEnhancer = LoudnessEnhancer(audioSessionId)
+                applyLoudnessBoostToHardware(currentBoostPercent)
+            }
+        }
+        // Rhythm Visualizer (isolated to _audioEnergyFlow)
+        if (!lowEndMode && visualizer == null) {
+            runCatching {
+                val vis = Visualizer(audioSessionId).apply {
+                    captureSize = Visualizer.getCaptureSizeRange()[0]
+                    setDataCaptureListener(
+                        object : Visualizer.OnDataCaptureListener {
+                            override fun onWaveFormDataCapture(v: Visualizer?, waveform: ByteArray?, rate: Int) {
+                                if (waveform == null || waveform.isEmpty()) return
+                                var sum = 0.0
+                                for (b in waveform) {
+                                    val centered = (b.toInt() and 0xFF) - 128
+                                    sum += abs(centered)
+                                }
+                                val rms = ((sum / waveform.size) / 64.0).toFloat().coerceIn(0.1f, 1f)
+                                _audioEnergyFlow.value = rms
+                            }
+                            override fun onFftDataCapture(v: Visualizer?, fft: ByteArray?, rate: Int) = Unit
+                        },
+                        Visualizer.getMaxCaptureRate() / 4,
+                        true,
+                        false
+                    )
+                    enabled = true
+                }
+                visualizer = vis
+            }
         }
     }
 
-    private fun releaseVisualizer() {
-        try {
+    private fun applyEqPresetToHardware(preset: AudioEqPreset) {
+        val eq = equalizer ?: return
+        runCatching {
+            val bands = eq.numberOfBands.toInt().coerceAtLeast(1)
+            val range = eq.bandLevelRange
+            val minMb = range[0].toInt()
+            val maxMb = range[1].toInt()
+            for (b in 0 until bands) {
+                val level = preset.bandLevelsMb.getOrElse(b) { 0 }.coerceIn(minMb, maxMb)
+                eq.setBandLevel(b.toShort(), level.toShort())
+            }
+            eq.enabled = preset != AudioEqPreset.FLAT
+        }
+    }
+
+    private fun applyLoudnessBoostToHardware(percent: Int) {
+        val enhancer = loudnessEnhancer ?: return
+        runCatching {
+            val extra = (percent - 100).coerceIn(0, 100)
+            if (extra <= 0) {
+                enhancer.setTargetGain(0)
+                enhancer.enabled = false
+            } else {
+                // Up to +1200 mB (+12 dB) clean software boost for quiet anime/cinema tracks
+                enhancer.setTargetGain(extra * 12)
+                enhancer.enabled = true
+            }
+        }
+    }
+
+    private fun releaseAudioEffects() {
+        runCatching {
             visualizer?.enabled = false
             visualizer?.release()
-        } catch (_: Exception) {
-        } finally {
-            visualizer = null
         }
+        visualizer = null
+        runCatching {
+            equalizer?.enabled = false
+            equalizer?.release()
+        }
+        equalizer = null
+        runCatching {
+            loudnessEnhancer?.enabled = false
+            loudnessEnhancer?.release()
+        }
+        loudnessEnhancer = null
     }
 
     private fun startTicker() {
@@ -580,28 +789,49 @@ class KuroPlayerController(
                 val exo = player
                 if (exo != null) {
                     val playing = exo.isPlaying
-                    pulsePhase += if (playing) 0.22f else 0.04f
-                    val fallbackEnergy = if (playing) {
-                        (0.45f + 0.35f * abs(sin(pulsePhase)) + 0.15f * abs(sin(pulsePhase * 2.3f))).coerceIn(0.15f, 1f)
-                    } else {
-                        0.18f
+                    val curPos = exo.currentPosition.coerceAtLeast(0L)
+                    val curDur = exo.duration.coerceAtLeast(0L)
+
+                    // A-B Loop evaluation
+                    val curState = _state.value
+                    val loopA = curState.loopPointAMs
+                    val loopB = curState.loopPointBMs
+                    if (playing && loopA != null && loopB != null && curPos >= loopB) {
+                        exo.seekTo(loopA)
                     }
-                    _state.value = _state.value.copy(
-                        positionMs = exo.currentPosition.coerceAtLeast(0L),
-                        durationMs = exo.duration.coerceAtLeast(0L),
+
+                    // Smooth rhythm pulse isolated in _audioEnergyFlow
+                    if (visualizer == null) {
+                        pulsePhase += if (playing) 0.22f else 0.04f
+                        val fallbackEnergy = if (playing) {
+                            (0.45f + 0.35f * abs(sin(pulsePhase)) + 0.15f * abs(sin(pulsePhase * 2.3f))).coerceIn(0.15f, 1f)
+                        } else {
+                            0.18f
+                        }
+                        _audioEnergyFlow.value = fallbackEnergy
+                    }
+
+                    val dropped = exo.videoDecoderCounters?.droppedBufferCount ?: curState.telemetry.droppedFrames
+                    _state.value = curState.copy(
+                        positionMs = curPos,
+                        durationMs = curDur,
                         isPlaying = playing,
-                        audioEnergy = if (visualizer != null) _state.value.audioEnergy else fallbackEnergy
+                        telemetry = curState.telemetry.copy(
+                            bufferedPercent = exo.bufferedPercentage,
+                            droppedFrames = dropped
+                        )
                     )
                 }
-                delay(if (lowEndMode) 450L else 180L)
+                delay(if (lowEndMode) 450L else 120L)
             }
         }
     }
 
     fun release() {
         r2RefreshJob?.cancel()
+        sleepTimerJob?.cancel()
         tickerJob?.cancel()
-        releaseVisualizer()
+        releaseAudioEffects()
         player?.release()
         player = null
     }
