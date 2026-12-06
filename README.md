@@ -1,8 +1,6 @@
-# Kuro — Mint Obsidian Media Player & Watch Party Studio (v1.0003)
+# Kuro — Media Player & Watch Party Studio
 
 **Kuro** is an account-free, local-first Android media player, universal multi-cloud S3 browser, spatial ASS subtitle engine, and encrypted Watch Party theater built with **Jetpack Compose**, **Material Design 3**, and **AndroidX Media3**.
-
-Designed natively for **120Hz OLED** (`Mint Obsidian`, `#CCFFEE`) and **Non-OLED LCD** (`Mint Slate`) displays with zero account lock-in.
 
 ---
 
