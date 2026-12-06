@@ -40,9 +40,12 @@ import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.RadioButtonUnchecked
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.SwapVert
+import androidx.compose.material.icons.rounded.Transform
 import androidx.compose.material.icons.rounded.VisibilityOff
+import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExtendedFloatingActionButton
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -79,7 +82,9 @@ import coil.request.ImageRequest
 import coil.size.Size
 import com.example.data.library.LibrarySeriesOrganizer
 import com.example.data.model.LibraryItem
+import com.example.data.model.TranscodeProfile
 import com.example.ui.components.KuroBadge
+import com.example.ui.components.KuroConfirmDialog
 import com.example.ui.components.KuroDialog
 import com.example.ui.components.KuroSurfaceCard
 import com.example.ui.components.formatTimeCompact
@@ -112,6 +117,7 @@ fun SeriesDetailScreen(
     val allItems by viewModel.libraryItems.collectAsStateWithLifecycle()
     val categories by viewModel.categories.collectAsStateWithLifecycle()
     val vaultItems by viewModel.vaultItems.collectAsStateWithLifecycle()
+    val prefs by viewModel.prefs.collectAsStateWithLifecycle()
 
     val allSeries = remember(allItems) { LibrarySeriesOrganizer.groupIntoSeries(allItems) }
     val series = remember(allSeries, seriesKey) { allSeries.firstOrNull { it.seriesKey == seriesKey } }
@@ -130,6 +136,11 @@ fun SeriesDetailScreen(
     var hideWatched by remember { mutableStateOf(false) }
     var synopsisExpanded by remember { mutableStateOf(false) }
     var showCategoryDialog by remember { mutableStateOf(false) }
+    var pendingDeleteEpisode by remember { mutableStateOf<LibraryItem?>(null) }
+    var pendingPreTranscodeEpisode by remember { mutableStateOf<LibraryItem?>(null) }
+    var chosenTranscodeProfile by remember(prefs.preTranscodeTargetProfile) {
+        mutableStateOf(prefs.preTranscodeTargetProfile)
+    }
 
     val displayedEpisodes = remember(series.episodes, sortDescending, hideWatched) {
         val filtered = if (hideWatched) series.episodes.filterNot { it.isCompleted } else series.episodes
@@ -316,6 +327,11 @@ fun SeriesDetailScreen(
                             icon = Icons.Rounded.DownloadForOffline,
                             label = "Vault Next",
                             onClick = { viewModel.downloadToVault(series.resumeEpisode) }
+                        )
+                        SeriesQuickAction(
+                            icon = Icons.Rounded.Transform,
+                            label = "Transcode",
+                            onClick = { pendingPreTranscodeEpisode = series.resumeEpisode }
                         )
                     }
                 }
@@ -577,6 +593,13 @@ fun SeriesDetailScreen(
                                     maxLines = 1
                                 )
                             }
+                            IconButton(onClick = { pendingPreTranscodeEpisode = episode }) {
+                                Icon(
+                                    Icons.Rounded.Transform,
+                                    contentDescription = "Pre-transcode before playing",
+                                    tint = scheme.onSurfaceVariant
+                                )
+                            }
                             IconButton(onClick = { viewModel.downloadToVault(episode) }) {
                                 Icon(
                                     Icons.Rounded.DownloadForOffline,
@@ -584,7 +607,13 @@ fun SeriesDetailScreen(
                                     tint = if (isVaulted) scheme.primary else scheme.onSurfaceVariant
                                 )
                             }
-                            IconButton(onClick = { viewModel.deleteLibraryItem(episode.id) }) {
+                            IconButton(onClick = {
+                                if (prefs.confirmDestructiveActions) {
+                                    pendingDeleteEpisode = episode
+                                } else {
+                                    viewModel.deleteLibraryItem(episode.id)
+                                }
+                            }) {
                                 Icon(
                                     Icons.Rounded.DeleteOutline,
                                     contentDescription = "Remove episode",
@@ -666,6 +695,74 @@ fun SeriesDetailScreen(
             }
         }
     }
+
+    // Pre-Transcode Before Playing Dialog
+    val targetEp = pendingPreTranscodeEpisode
+    KuroDialog(
+        visible = targetEp != null,
+        onDismissRequest = { pendingPreTranscodeEpisode = null },
+        title = "Pre-Transcode Before Playing",
+        subtitle = "Hardware-encode ${targetEp?.title.orEmpty()} with Media3 Transformer before playback (progress shown in notification).",
+        confirmAction = {
+            Button(
+                onClick = {
+                    val ep = targetEp ?: return@Button
+                    pendingPreTranscodeEpisode = null
+                    viewModel.startPreTranscodeForItem(
+                        item = ep,
+                        profile = chosenTranscodeProfile,
+                        autoPlayWhenDone = true,
+                        onReadyToPlay = onOpenPlayer
+                    )
+                },
+                modifier = Modifier.testTag("confirm_pretranscode_button")
+            ) { Text("Transcode & Play") }
+        },
+        dismissAction = {
+            TextButton(onClick = { pendingPreTranscodeEpisode = null }) { Text("Cancel") }
+        }
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            listOf(
+                TranscodeProfile.H264_720P_4MBPS,
+                TranscodeProfile.HEVC_720P_3MBPS,
+                TranscodeProfile.H264_480P_2MBPS
+            ).forEach { profile ->
+                FilterChip(
+                    selected = chosenTranscodeProfile == profile,
+                    onClick = { chosenTranscodeProfile = profile },
+                    label = { Text(profile.label) }
+                )
+            }
+        }
+        Text(
+            text = if (prefs.workspaceTreeUri.isNotBlank() && prefs.preTranscodeSaveToWorkspace) {
+                "Output saves automatically to Workspace/transcodes/ and appears in Library."
+            } else {
+                "Output caches locally and appears in Library when finished."
+            },
+            style = MaterialTheme.typography.bodySmall,
+            color = scheme.onSurfaceVariant
+        )
+    }
+
+    KuroConfirmDialog(
+        visible = pendingDeleteEpisode != null,
+        title = "Remove Episode?",
+        message = "Remove \"${pendingDeleteEpisode?.title.orEmpty()}\" from your Kuro Library? The original file on disk will not be deleted.",
+        confirmLabel = "Remove",
+        destructive = true,
+        onConfirm = {
+            pendingDeleteEpisode?.let { viewModel.deleteLibraryItem(it.id) }
+            pendingDeleteEpisode = null
+        },
+        onDismiss = { pendingDeleteEpisode = null }
+    )
 }
 
 @Composable

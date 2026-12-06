@@ -36,23 +36,28 @@ val LocalBottomChromePadding = compositionLocalOf<Dp> { 96.dp }
  * Critically damped, velocity-preserving springs keep motion crisp and physical with zero sluggish wobble.
  */
 object KuroMotion {
-    const val FAST_MS = 140
-    const val STANDARD_MS = 220
-    const val EMPHASIZED_MS = 280
+    const val FAST_MS = 95
+    const val STANDARD_MS = 155
+    const val EMPHASIZED_MS = 210
 
     fun <T> tactileSpring() = spring<T>(
         dampingRatio = Spring.DampingRatioNoBouncy,
-        stiffness = 650f
+        stiffness = 820f
     )
 
     fun <T> spatialSpring() = spring<T>(
         dampingRatio = Spring.DampingRatioNoBouncy,
-        stiffness = Spring.StiffnessMediumLow
+        stiffness = 620f
+    )
+
+    fun <T> snappySpring() = spring<T>(
+        dampingRatio = Spring.DampingRatioNoBouncy,
+        stiffness = 900f
     )
 
     fun <T> gentleSpring() = spring<T>(
-        dampingRatio = 0.88f,
-        stiffness = Spring.StiffnessMedium
+        dampingRatio = 0.90f,
+        stiffness = 560f
     )
 
     fun <T> fastTween() = tween<T>(

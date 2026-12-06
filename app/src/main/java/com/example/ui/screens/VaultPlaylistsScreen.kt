@@ -50,12 +50,14 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.data.model.UiState
 import com.example.ui.components.KuroBadge
+import com.example.ui.components.KuroConfirmDialog
 import com.example.ui.components.KuroDialog
 import com.example.ui.components.KuroEmptyState
 import com.example.ui.components.KuroLottieVisual
 import com.example.ui.components.KuroSegmentedTabs
 import com.example.ui.components.KuroSurfaceCard
 import com.example.ui.components.formatTimeCompact
+import com.example.ui.components.kuroHorizontalSwipeStepper
 import com.example.ui.theme.LocalBottomChromePadding
 import com.example.viewmodel.KuroViewModel
 
@@ -73,6 +75,10 @@ fun VaultPlaylistsScreen(
 
     var selectedTab by remember { mutableIntStateOf(0) } // 0=Vault, 1=Playlists, 2=Bookmarks
     var showCreatePlaylist by remember { mutableStateOf(false) }
+    var pendingConfirmTitle by remember { mutableStateOf("") }
+    var pendingConfirmMessage by remember { mutableStateOf("") }
+    var pendingConfirmLabel by remember { mutableStateOf("Delete") }
+    var pendingConfirmAction by remember { mutableStateOf<(() -> Unit)?>(null) }
 
     val measuredChrome = LocalBottomChromePadding.current
     val bottomPadding = (if (measuredChrome > 0.dp) measuredChrome else 104.dp) + 32.dp
@@ -82,6 +88,11 @@ fun VaultPlaylistsScreen(
         modifier = Modifier
             .fillMaxSize()
             .statusBarsPadding()
+            .kuroHorizontalSwipeStepper(
+                enabled = prefs.swipeBetweenCategoriesEnabled,
+                onSwipeNext = { if (selectedTab < 2) selectedTab++ },
+                onSwipePrev = { if (selectedTab > 0) selectedTab-- }
+            )
             .testTag("vault_screen_root"),
         contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 12.dp, bottom = bottomPadding),
         verticalArrangement = Arrangement.spacedBy(14.dp)
@@ -204,7 +215,16 @@ fun VaultPlaylistsScreen(
                                     )
                                 }
                                 if (isActiveDownload) {
-                                    IconButton(onClick = { viewModel.cancelVaultDownload(item.itemId) }) {
+                                    IconButton(onClick = {
+                                        if (prefs.confirmDestructiveActions) {
+                                            pendingConfirmTitle = "Cancel Vault Download?"
+                                            pendingConfirmMessage = "Stop downloading '${item.title}' to the encrypted Offline Vault?"
+                                            pendingConfirmLabel = "Cancel Download"
+                                            pendingConfirmAction = { viewModel.cancelVaultDownload(item.itemId) }
+                                        } else {
+                                            viewModel.cancelVaultDownload(item.itemId)
+                                        }
+                                    }) {
                                         Icon(Icons.Rounded.Close, contentDescription = "Cancel download", tint = scheme.error)
                                     }
                                 } else {
@@ -214,7 +234,16 @@ fun VaultPlaylistsScreen(
                                     }) {
                                         Icon(Icons.Rounded.PlayArrow, contentDescription = "Play encrypted media", tint = scheme.primary)
                                     }
-                                    IconButton(onClick = { viewModel.deleteVaultItem(item.itemId) }) {
+                                    IconButton(onClick = {
+                                        if (prefs.confirmDestructiveActions) {
+                                            pendingConfirmTitle = "Delete Cached Vault File?"
+                                            pendingConfirmMessage = "Remove encrypted offline chunks for '${item.title}'? Your library entry stays intact."
+                                            pendingConfirmLabel = "Delete Cache"
+                                            pendingConfirmAction = { viewModel.deleteVaultItem(item.itemId) }
+                                        } else {
+                                            viewModel.deleteVaultItem(item.itemId)
+                                        }
+                                    }) {
                                         Icon(Icons.Rounded.DeleteOutline, contentDescription = "Delete cached media")
                                     }
                                 }
@@ -286,7 +315,16 @@ fun VaultPlaylistsScreen(
                                 }) {
                                     Icon(Icons.Rounded.PlayArrow, contentDescription = "Play playlist", tint = scheme.primary)
                                 }
-                                IconButton(onClick = { viewModel.deletePlaylist(pl.id) }) {
+                                IconButton(onClick = {
+                                    if (prefs.confirmDestructiveActions) {
+                                        pendingConfirmTitle = "Delete Playlist?"
+                                        pendingConfirmMessage = "Delete '${pl.name}' (${pl.itemIds.size} items)? The media files themselves won't be deleted."
+                                        pendingConfirmLabel = "Delete Playlist"
+                                        pendingConfirmAction = { viewModel.deletePlaylist(pl.id) }
+                                    } else {
+                                        viewModel.deletePlaylist(pl.id)
+                                    }
+                                }) {
                                     Icon(Icons.Rounded.DeleteOutline, contentDescription = "Delete playlist")
                                 }
                             }
@@ -331,7 +369,16 @@ fun VaultPlaylistsScreen(
                                         color = scheme.onSurfaceVariant
                                     )
                                 }
-                                IconButton(onClick = { viewModel.deleteBookmark(bm.id) }) {
+                                IconButton(onClick = {
+                                    if (prefs.confirmDestructiveActions) {
+                                        pendingConfirmTitle = "Delete Scene Pin?"
+                                        pendingConfirmMessage = "Remove bookmark '${bm.note}' at ${formatTimeCompact(bm.positionMs)}?"
+                                        pendingConfirmLabel = "Delete Pin"
+                                        pendingConfirmAction = { viewModel.deleteBookmark(bm.id) }
+                                    } else {
+                                        viewModel.deleteBookmark(bm.id)
+                                    }
+                                }) {
                                     Icon(Icons.Rounded.DeleteOutline, contentDescription = "Delete bookmark")
                                 }
                             }
@@ -379,4 +426,15 @@ fun VaultPlaylistsScreen(
             modifier = Modifier.fillMaxWidth()
         )
     }
+
+    KuroConfirmDialog(
+        visible = pendingConfirmAction != null,
+        title = pendingConfirmTitle,
+        message = pendingConfirmMessage,
+        confirmLabel = pendingConfirmLabel,
+        destructive = true,
+        icon = Icons.Rounded.DeleteOutline,
+        onConfirm = { pendingConfirmAction?.invoke() },
+        onDismiss = { pendingConfirmAction = null }
+    )
 }

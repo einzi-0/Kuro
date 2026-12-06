@@ -40,8 +40,11 @@ import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.CloudDone
 import androidx.compose.material.icons.rounded.CloudSync
+import androidx.compose.material.icons.rounded.CreateNewFolder
 import androidx.compose.material.icons.rounded.DarkMode
+import androidx.compose.material.icons.rounded.FolderSpecial
 import androidx.compose.material.icons.rounded.LightMode
+import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.PhotoLibrary
 import androidx.compose.material.icons.rounded.Restore
@@ -89,6 +92,7 @@ import com.example.data.model.KuroThemePreset
 import com.example.data.model.StorageProfile
 import com.example.data.model.StorageProviderType
 import com.example.data.model.SubtitleStyleConfig
+import com.example.data.storage.WorkspaceSummary
 import com.example.ui.components.KuroDialog
 import com.example.ui.components.KuroLottieAccent
 import com.example.ui.components.KuroLottieVisual
@@ -100,8 +104,10 @@ import kotlinx.coroutines.launch
 @Composable
 fun SetupWizardScreen(
     prefs: KuroLocalPrefs,
+    workspaceSummary: WorkspaceSummary = WorkspaceSummary(),
     onSelectTheme: (KuroThemePreset) -> Unit,
     onSaveProfile: (username: String, displayName: String, bio: String, avatarUri: String, presetId: Int) -> Unit,
+    onConfigureWorkspaceFolder: (Uri) -> Unit = {},
     onSaveStorageProfile: (StorageProfile) -> Unit,
     onTestStorageProfile: (StorageProfile, (String) -> Unit) -> Unit,
     onToggleAutoRotate: (Boolean) -> Unit,
@@ -116,7 +122,7 @@ fun SetupWizardScreen(
     val haptic = LocalHapticFeedback.current
     val scope = rememberCoroutineScope()
     val scheme = MaterialTheme.colorScheme
-    val totalSteps = 5
+    val totalSteps = 6
     val pagerState = rememberPagerState(initialPage = 0, pageCount = { totalSteps })
     val step = pagerState.currentPage
 
@@ -148,6 +154,9 @@ fun SetupWizardScreen(
     }
     val backupPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) pendingRestoreUri = uri
+    }
+    val workspaceFolderPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
+        if (uri != null) onConfigureWorkspaceFolder(uri)
     }
 
     val detectedRefreshHz = remember(context) {
@@ -265,7 +274,13 @@ fun SetupWizardScreen(
                                 photoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
                             }
                         )
-                        3 -> WizardCloudStorageStep(
+                        3 -> WizardWorkspaceFolderStep(
+                            workspaceDisplayName = prefs.workspaceDisplayName,
+                            workspaceSummary = workspaceSummary,
+                            onPickWorkspaceFolder = { workspaceFolderPicker.launch(null) },
+                            onRestoreBackup = { backupPicker.launch(arrayOf("*/*")) }
+                        )
+                        4 -> WizardCloudStorageStep(
                             provider = provider,
                             onSelectProvider = { p ->
                                 provider = p
@@ -346,7 +361,7 @@ fun SetupWizardScreen(
                                     onSaveProfile(username, displayName, bio, avatarUri, avatarPreset)
                                     scope.launch { pagerState.animateScrollToPage(3) }
                                 }
-                                3 -> {
+                                4 -> {
                                     if (endpointUrl.isNotBlank() && (bucketName.isNotBlank() || provider == StorageProviderType.CLOUDFLARE_WORKER)) {
                                         onSaveStorageProfile(
                                             StorageProfile(
@@ -362,7 +377,7 @@ fun SetupWizardScreen(
                                             )
                                         )
                                     }
-                                    scope.launch { pagerState.animateScrollToPage(4) }
+                                    scope.launch { pagerState.animateScrollToPage(5) }
                                 }
                                 totalSteps - 1 -> {
                                     onSaveProfile(username, displayName, bio, avatarUri, avatarPreset)
@@ -379,7 +394,13 @@ fun SetupWizardScreen(
                             Spacer(Modifier.width(8.dp))
                             Text("Launch Kuro", fontWeight = FontWeight.Bold)
                         } else {
-                            Text(if (step == 3 && endpointUrl.isBlank()) "Skip for Now" else "Continue")
+                            Text(
+                                when {
+                                    step == 3 && prefs.workspaceTreeUri.isBlank() -> "Skip Folder"
+                                    step == 4 && endpointUrl.isBlank() -> "Skip for Now"
+                                    else -> "Continue"
+                                }
+                            )
                             Spacer(Modifier.width(6.dp))
                             Icon(Icons.AutoMirrored.Rounded.ArrowForward, null, modifier = Modifier.size(18.dp))
                         }
@@ -513,7 +534,7 @@ private fun WizardWelcomeStep(
             )
             Column {
                 Text(
-                    "KURO v1.0004",
+                    "KURO v1.0005",
                     style = MaterialTheme.typography.labelMedium,
                     color = scheme.primary,
                     fontWeight = FontWeight.Bold
@@ -712,6 +733,94 @@ private fun WizardProfileStep(
         shape = RoundedCornerShape(14.dp),
         modifier = Modifier.fillMaxWidth()
     )
+}
+
+@Composable
+private fun WizardWorkspaceFolderStep(
+    workspaceDisplayName: String,
+    workspaceSummary: WorkspaceSummary,
+    onPickWorkspaceFolder: () -> Unit,
+    onRestoreBackup: () -> Unit
+) {
+    val scheme = MaterialTheme.colorScheme
+    Text("Kuro Workspace Folder", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
+    Text(
+        "Pick one folder on your device where Kuro saves all non-confidential media, pre-transcodes, downloads, and encrypted backups.",
+        style = MaterialTheme.typography.bodyMedium,
+        color = scheme.onSurfaceVariant
+    )
+
+    KuroSurfaceCard(
+        modifier = Modifier.fillMaxWidth(),
+        contentPadding = PaddingValues(16.dp)
+    ) {
+        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                Icon(Icons.Rounded.FolderSpecial, null, tint = scheme.primary, modifier = Modifier.size(26.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = if (workspaceDisplayName.isNotBlank()) "Selected: $workspaceDisplayName" else "No Folder Configured Yet",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Text(
+                        text = if (workspaceSummary.totalMediaFiles > 0 || workspaceSummary.backupCount > 0) {
+                            "${workspaceSummary.librarySeriesCount} series • ${workspaceSummary.totalMediaFiles} files • ${workspaceSummary.backupCount} backups"
+                        } else {
+                            "Folder tree auto-created cleanly via Android SAF"
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = scheme.onSurfaceVariant
+                    )
+                }
+            }
+
+            Surface(
+                shape = RoundedCornerShape(12.dp),
+                color = scheme.surfaceContainerHigh,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text("Managed Workspace Layout", style = MaterialTheme.typography.labelMedium, color = scheme.primary, fontWeight = FontWeight.Bold)
+                    Text("• library/{series_name}/{episode_1.mkv}", style = MaterialTheme.typography.bodySmall)
+                    Text("• downloads/  (local media & offline imports)", style = MaterialTheme.typography.bodySmall)
+                    Text("• transcodes/  (pre-transcoded H.264 / HEVC)", style = MaterialTheme.typography.bodySmall)
+                    Text("• backups/  (AES-256 .kurobackup archives)", style = MaterialTheme.typography.bodySmall)
+                }
+            }
+
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Icon(Icons.Rounded.Lock, null, tint = scheme.primary, modifier = Modifier.size(16.dp))
+                Text(
+                    "Confidential secrets (S3/R2 keys, JWT tokens, sync passphrases) stay strictly in Android Keystore — never written to this folder.",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = scheme.onSurfaceVariant
+                )
+            }
+
+            Button(
+                onClick = onPickWorkspaceFolder,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("wizard_pick_workspace_folder_button")
+            ) {
+                Icon(Icons.Rounded.CreateNewFolder, null, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(8.dp))
+                Text(if (workspaceDisplayName.isNotBlank()) "Change Workspace Folder" else "Choose Workspace Folder")
+            }
+        }
+    }
+
+    OutlinedButton(
+        onClick = onRestoreBackup,
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("wizard_workspace_restore_button")
+    ) {
+        Icon(Icons.Rounded.Restore, null, modifier = Modifier.size(18.dp))
+        Spacer(Modifier.width(8.dp))
+        Text("Restore Existing .kurobackup Archive")
+    }
 }
 
 @Composable

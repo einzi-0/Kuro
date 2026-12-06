@@ -51,9 +51,14 @@ import androidx.compose.material.icons.rounded.CreateNewFolder
 import androidx.compose.material.icons.rounded.FilterList
 import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.GridView
+import androidx.compose.material.icons.rounded.Hub
 import androidx.compose.material.icons.rounded.Movie
 import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.StopCircle
+import androidx.compose.material.icons.rounded.Transform
+import androidx.compose.material.icons.rounded.VideoFile
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
@@ -100,6 +105,7 @@ import com.example.data.model.MediaSourceType
 import com.example.data.model.SeriesGroup
 import com.example.ui.components.KuroBadge
 import com.example.ui.components.KuroBottomSheet
+import com.example.ui.components.KuroConfirmDialog
 import com.example.ui.components.KuroDialog
 import com.example.ui.components.KuroEmptyState
 import com.example.ui.components.KuroLottieVisual
@@ -108,6 +114,7 @@ import com.example.ui.components.KuroShimmerBox
 import com.example.ui.components.KuroSurfaceCard
 import com.example.ui.components.formatTimeCompact
 import com.example.ui.components.kuroBounceClick
+import com.example.ui.components.kuroHorizontalSwipeStepper
 import com.example.ui.theme.KuroMotion
 import com.example.ui.theme.LocalBottomChromePadding
 import com.example.viewmodel.KuroViewModel
@@ -128,6 +135,9 @@ fun LibraryScreen(
     val prefs by viewModel.prefs.collectAsStateWithLifecycle()
     val cloudUpdates by viewModel.cloudUpdates.collectAsStateWithLifecycle()
     val isScanningUpdates by viewModel.isScanningCloudUpdates.collectAsStateWithLifecycle()
+    val isReindexing by viewModel.isReindexingWorkspace.collectAsStateWithLifecycle()
+    val torrentState by viewModel.torrentServerState.collectAsStateWithLifecycle()
+    val transcodeState by viewModel.preTranscodeState.collectAsStateWithLifecycle()
 
     var selectedCategory by remember { mutableStateOf("All") }
     var searchOpen by remember { mutableStateOf(false) }
@@ -135,12 +145,21 @@ fun LibraryScreen(
     var activeFilter by remember { mutableStateOf(LibraryFilterOption.ALL) }
     var showFilterSheet by remember { mutableStateOf(false) }
     var showAddMediaDialog by remember { mutableStateOf(false) }
+    var showMagnetDialog by remember { mutableStateOf(false) }
     var showAddCategoryDialog by remember { mutableStateOf(false) }
+    var confirmStopTorrent by remember { mutableStateOf(false) }
+    var confirmCancelTranscode by remember { mutableStateOf(false) }
 
     val localFilePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) {
             val targetCategory = if (selectedCategory == "All" || selectedCategory == TAB_UPDATES) "Watching" else selectedCategory
             viewModel.addLocalFileToLibrary(uri = uri, category = targetCategory)
+        }
+    }
+    val localFolderPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
+        if (uri != null) {
+            val targetCategory = if (selectedCategory == "All" || selectedCategory == TAB_UPDATES) "Watching" else selectedCategory
+            viewModel.importFolderToLibrary(treeUri = uri, category = targetCategory)
         }
     }
 
@@ -378,20 +397,157 @@ fun LibraryScreen(
                 }
             }
 
-            // Pull-to-refresh wraps both Cloud Updates Feed and Series Library Grid
+            // Quick Library Action Rail: Add Folder, Add Episode, Magnet/Torrent Stream, Reindex Downloads, Fetch New R2
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState())
+                    .padding(horizontal = 20.dp, vertical = 4.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                LibraryQuickChip(
+                    icon = Icons.Rounded.FolderOpen,
+                    label = "Add Folder",
+                    tag = "library_add_folder_chip",
+                    onClick = { localFolderPicker.launch(null) }
+                )
+                LibraryQuickChip(
+                    icon = Icons.Rounded.VideoFile,
+                    label = "Add Episode",
+                    tag = "library_add_episode_chip",
+                    onClick = { localFilePicker.launch(arrayOf("video/*", "audio/*")) }
+                )
+                LibraryQuickChip(
+                    icon = Icons.Rounded.Hub,
+                    label = "Torrent / Magnet",
+                    tag = "library_add_magnet_chip",
+                    onClick = { showMagnetDialog = true }
+                )
+                LibraryQuickChip(
+                    icon = Icons.Rounded.Refresh,
+                    label = if (isReindexing) "Reindexing…" else "Reindex Downloads",
+                    tag = "library_reindex_chip",
+                    onClick = { viewModel.reindexDownloadsAndWorkspace() }
+                )
+                LibraryQuickChip(
+                    icon = Icons.Rounded.CloudSync,
+                    label = if (isScanningUpdates) "Fetching R2…" else "Fetch New R2",
+                    tag = "library_fetch_r2_chip",
+                    onClick = { viewModel.scanCloudBucketsNow() }
+                )
+            }
+
+            // Live Torrent Streaming Server Status Card (auto-shown while active)
+            if (torrentState.running) {
+                KuroSurfaceCard(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 18.dp, vertical = 4.dp)
+                        .testTag("library_torrent_active_card"),
+                    contentPadding = PaddingValues(12.dp),
+                    containerColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Icon(Icons.Rounded.Hub, null, tint = MaterialTheme.colorScheme.primary)
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Torrent Server :${torrentState.port} • ${torrentState.title}",
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = "${torrentState.peersDiscovered} peers • ${torrentState.seedersReported} seeders • ${torrentState.statusMessage}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        TextButton(onClick = onOpenPlayer) { Text("Watch") }
+                        IconButton(onClick = {
+                            if (prefs.confirmDestructiveActions) confirmStopTorrent = true
+                            else viewModel.stopTorrentServer()
+                        }) {
+                            Icon(Icons.Rounded.StopCircle, contentDescription = "Stop torrent server", tint = MaterialTheme.colorScheme.error)
+                        }
+                    }
+                }
+            }
+
+            // Live Pre-Playback Video Transcoding Card
+            if (transcodeState.active) {
+                KuroSurfaceCard(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 18.dp, vertical = 4.dp)
+                        .testTag("library_pretranscode_active_card"),
+                    contentPadding = PaddingValues(12.dp)
+                ) {
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.weight(1f)) {
+                                Icon(Icons.Rounded.Transform, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(18.dp))
+                                Text(
+                                    text = "Pre-Transcoding: ${transcodeState.title} (${transcodeState.progressPercent}%)",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            TextButton(onClick = {
+                                if (prefs.confirmDestructiveActions) confirmCancelTranscode = true
+                                else viewModel.cancelPreTranscode()
+                            }) { Text("Cancel") }
+                        }
+                        LinearProgressIndicator(
+                            progress = { (transcodeState.progressPercent / 100f).coerceIn(0f, 1f) },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(4.dp)
+                                .clip(CircleShape)
+                        )
+                    }
+                }
+            }
+
+            // Pull-to-refresh wraps both Cloud Updates Feed and Series Library Grid + horizontal category swipe!
             PullToRefreshBox(
-                isRefreshing = isScanningUpdates,
+                isRefreshing = isScanningUpdates || isReindexing,
                 onRefresh = { viewModel.scanCloudBucketsNow() },
-                modifier = Modifier.fillMaxSize()
+                modifier = Modifier
+                    .fillMaxSize()
+                    .kuroHorizontalSwipeStepper(
+                        enabled = prefs.swipeBetweenCategoriesEnabled,
+                        onSwipeNext = {
+                            val idx = allTabs.indexOfFirst { it.equals(selectedCategory, ignoreCase = true) }
+                            if (idx >= 0 && idx < allTabs.lastIndex) selectedCategory = allTabs[idx + 1]
+                        },
+                        onSwipePrev = {
+                            val idx = allTabs.indexOfFirst { it.equals(selectedCategory, ignoreCase = true) }
+                            if (idx > 0) selectedCategory = allTabs[idx - 1]
+                        }
+                    )
             ) {
                 AnimatedContent(
                     targetState = selectedCategory == TAB_UPDATES,
                     transitionSpec = {
                         val dir = if (targetState) 1 else -1
-                        (fadeIn(KuroMotion.standardTween()) +
-                            slideInHorizontally(KuroMotion.spatialSpring()) { dir * it / 10 }) togetherWith
+                        (fadeIn(KuroMotion.fastTween()) +
+                            slideInHorizontally(KuroMotion.snappySpring()) { dir * it / 10 }) togetherWith
                             (fadeOut(KuroMotion.fastTween()) +
-                                slideOutHorizontally(KuroMotion.spatialSpring()) { -dir * it / 10 })
+                                slideOutHorizontally(KuroMotion.fastTween()) { -dir * it / 10 })
                     },
                     label = "library_updates_switch",
                     modifier = Modifier.fillMaxSize()
@@ -425,7 +581,7 @@ fun LibraryScreen(
                             modifier = Modifier.fillMaxSize()
                         ) {
                             // Structured Continue Watching Horizontal Rail
-                            if (continueWatching.isNotEmpty() && selectedCategory == "All" && searchQuery.isBlank()) {
+                            if (prefs.showContinueWatchingRow && continueWatching.isNotEmpty() && selectedCategory == "All" && searchQuery.isBlank()) {
                                 item(
                                     span = { GridItemSpan(gridColumns) },
                                     key = "continue_watching_rail",
@@ -599,11 +755,90 @@ fun LibraryScreen(
             showAddMediaDialog = false
             localFilePicker.launch(arrayOf("video/*", "audio/*"))
         },
+        onPickLocalFolder = {
+            showAddMediaDialog = false
+            localFolderPicker.launch(null)
+        },
         onDismiss = { showAddMediaDialog = false },
         onAdd = { title, url, sourceType, mediaKind, category ->
-            viewModel.addMediaItem(title, url, sourceType, mediaKind, category)
+            if (url.trim().startsWith("magnet:", ignoreCase = true)) {
+                viewModel.playOrAddMagnetStream(
+                    magnetUri = url.trim(),
+                    category = category,
+                    playImmediately = true,
+                    onReadyToPlay = onOpenPlayer
+                )
+            } else {
+                viewModel.addMediaItem(title, url, sourceType, mediaKind, category)
+            }
             showAddMediaDialog = false
         }
+    )
+
+    // Direct Torrent / Magnet Streaming Dialog
+    var magnetInput by remember(showMagnetDialog) { mutableStateOf("") }
+    KuroDialog(
+        visible = showMagnetDialog,
+        onDismissRequest = { showMagnetDialog = false },
+        title = "Direct Torrent / Magnet Stream",
+        subtitle = "Paste a magnet:?xt=urn:btih:... link. Kuro automatically starts its local HTTP streaming server and connects to trackers/WebSeeds.",
+        confirmAction = {
+            Button(
+                enabled = magnetInput.trim().startsWith("magnet:", ignoreCase = true),
+                onClick = {
+                    val cat = if (selectedCategory == "All" || selectedCategory == TAB_UPDATES) "Watching" else selectedCategory
+                    viewModel.playOrAddMagnetStream(
+                        magnetUri = magnetInput.trim(),
+                        category = cat,
+                        playImmediately = true,
+                        onReadyToPlay = onOpenPlayer
+                    )
+                    showMagnetDialog = false
+                },
+                modifier = Modifier.testTag("confirm_magnet_stream_button")
+            ) { Text("Start Server & Stream") }
+        },
+        dismissAction = {
+            TextButton(onClick = { showMagnetDialog = false }) { Text("Cancel") }
+        }
+    ) {
+        OutlinedTextField(
+            value = magnetInput,
+            onValueChange = { magnetInput = it },
+            label = { Text("Magnet URI") },
+            placeholder = { Text("magnet:?xt=urn:btih:...&dn=Episode.mkv&ws=https://...") },
+            maxLines = 3,
+            shape = RoundedCornerShape(14.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag("magnet_uri_input")
+        )
+    }
+
+    KuroConfirmDialog(
+        visible = confirmStopTorrent,
+        title = "Stop Torrent Server?",
+        message = "This will close the local HTTP streaming server on port ${torrentState.port} and disconnect active torrent playback.",
+        confirmLabel = "Stop Server",
+        destructive = true,
+        onConfirm = {
+            confirmStopTorrent = false
+            viewModel.stopTorrentServer()
+        },
+        onDismiss = { confirmStopTorrent = false }
+    )
+
+    KuroConfirmDialog(
+        visible = confirmCancelTranscode,
+        title = "Cancel Pre-Transcode?",
+        message = "Stop encoding ${transcodeState.title}? Progress (${transcodeState.progressPercent}%) will be discarded.",
+        confirmLabel = "Cancel Encode",
+        destructive = true,
+        onConfirm = {
+            confirmCancelTranscode = false
+            viewModel.cancelPreTranscode()
+        },
+        onDismiss = { confirmCancelTranscode = false }
     )
 
     var catName by remember(showAddCategoryDialog) { mutableStateOf("") }
@@ -633,6 +868,37 @@ fun LibraryScreen(
             shape = RoundedCornerShape(14.dp),
             modifier = Modifier.fillMaxWidth()
         )
+    }
+}
+
+@Composable
+private fun LibraryQuickChip(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    label: String,
+    tag: String,
+    onClick: () -> Unit
+) {
+    val scheme = MaterialTheme.colorScheme
+    Surface(
+        shape = RoundedCornerShape(12.dp),
+        color = scheme.surfaceContainerLow,
+        modifier = Modifier
+            .kuroBounceClick(pressedScale = 0.94f, onClick = onClick)
+            .testTag(tag)
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 11.dp, vertical = 7.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            Icon(icon, contentDescription = label, tint = scheme.primary, modifier = Modifier.size(16.dp))
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelMedium,
+                color = scheme.onSurface,
+                fontWeight = FontWeight.Medium
+            )
+        }
     }
 }
 
@@ -1127,6 +1393,7 @@ private fun AddMediaDialog(
     categories: List<String>,
     defaultCategory: String,
     onPickLocalFile: () -> Unit,
+    onPickLocalFolder: () -> Unit,
     onDismiss: () -> Unit,
     onAdd: (title: String, url: String, sourceType: MediaSourceType, mediaKind: MediaKind, category: String) -> Unit
 ) {
@@ -1139,25 +1406,35 @@ private fun AddMediaDialog(
         visible = visible,
         onDismissRequest = onDismiss,
         title = "Add Media",
-        subtitle = "Import a local video/audio file or attach a direct cloud stream URL.",
+        subtitle = "Import a folder, local episode, cloud URL, or magnet:? link.",
         confirmAction = {
             Button(
                 enabled = url.isNotBlank(),
                 onClick = { onAdd(title, url, sourceType, MediaKind.VIDEO, category) },
                 modifier = Modifier.testTag("confirm_add_media_button")
-            ) { Text("Add") }
+            ) { Text(if (url.trim().startsWith("magnet:", true)) "Stream Magnet" else "Add") }
         },
         dismissAction = {
             TextButton(onClick = onDismiss) { Text("Cancel") }
         }
     ) {
-        OutlinedButton(
-            onClick = onPickLocalFile,
-            modifier = Modifier.fillMaxWidth()
-        ) {
-            Icon(Icons.Rounded.FolderOpen, null, modifier = Modifier.size(18.dp))
-            Spacer(Modifier.width(8.dp))
-            Text("Pick Local Video / Audio File")
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+            OutlinedButton(
+                onClick = onPickLocalFolder,
+                modifier = Modifier.weight(1f)
+            ) {
+                Icon(Icons.Rounded.FolderOpen, null, modifier = Modifier.size(16.dp))
+                Spacer(Modifier.width(6.dp))
+                Text("Import Folder")
+            }
+            OutlinedButton(
+                onClick = onPickLocalFile,
+                modifier = Modifier.weight(1f)
+            ) {
+                Icon(Icons.Rounded.VideoFile, null, modifier = Modifier.size(16.dp))
+                Spacer(Modifier.width(6.dp))
+                Text("Single File")
+            }
         }
         OutlinedTextField(
             value = title,

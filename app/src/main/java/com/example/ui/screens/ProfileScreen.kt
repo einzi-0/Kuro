@@ -30,13 +30,16 @@ import androidx.compose.material.icons.rounded.Backup
 import androidx.compose.material.icons.rounded.CloudQueue
 import androidx.compose.material.icons.rounded.CloudSync
 import androidx.compose.material.icons.rounded.ContentCopy
+import androidx.compose.material.icons.rounded.CreateNewFolder
 import androidx.compose.material.icons.rounded.DarkMode
 import androidx.compose.material.icons.rounded.Edit
+import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.Key
 import androidx.compose.material.icons.rounded.LinkOff
 import androidx.compose.material.icons.rounded.LocalFireDepartment
 import androidx.compose.material.icons.rounded.Movie
 import androidx.compose.material.icons.rounded.PhotoLibrary
+import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Restore
 import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material.icons.rounded.Sync
@@ -74,6 +77,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.data.local.KuroPreferences
 import com.example.data.model.KuroThemePreset
 import com.example.ui.components.KuroBadge
+import com.example.ui.components.KuroConfirmDialog
 import com.example.ui.components.KuroDialog
 import com.example.ui.components.KuroLottieAccent
 import com.example.ui.components.KuroLottieVisual
@@ -94,12 +98,17 @@ fun ProfileScreen(
     val storageProfiles by viewModel.storageProfiles.collectAsStateWithLifecycle()
     val bookmarks by viewModel.bookmarks.collectAsStateWithLifecycle()
     val syncVaultState by viewModel.syncVaultState.collectAsStateWithLifecycle()
+    val workspaceSummary by viewModel.workspaceSummary.collectAsStateWithLifecycle()
+    val workspaceBackups by viewModel.workspaceBackups.collectAsStateWithLifecycle()
+    val isReindexingWorkspace by viewModel.isReindexingWorkspace.collectAsStateWithLifecycle()
 
     val profile = prefs.profile
     var showEditDialog by remember { mutableStateOf(false) }
     var showBackupExportDialog by remember { mutableStateOf(false) }
+    var exportBackupToWorkspaceMode by remember { mutableStateOf(false) }
     var showBackupImportDialog by remember { mutableStateOf(false) }
     var showLinkPassphraseDialog by remember { mutableStateOf(false) }
+    var showConfirmUnlinkVault by remember { mutableStateOf(false) }
     var revealPassphrase by remember { mutableStateOf(false) }
 
     var backupPassphrase by remember { mutableStateOf("") }
@@ -107,6 +116,14 @@ fun ProfileScreen(
     var pendingExportPass by remember { mutableStateOf("") }
     var pendingExportIncludeKeys by remember { mutableStateOf(true) }
     var pendingImportUri by remember { mutableStateOf<Uri?>(null) }
+
+    val workspaceFolderLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocumentTree()
+    ) { treeUri ->
+        if (treeUri != null) {
+            viewModel.configureWorkspaceFolder(treeUri)
+        }
+    }
 
     val exportDocLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.CreateDocument("application/octet-stream")
@@ -119,6 +136,7 @@ fun ProfileScreen(
     val importDocLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) {
             pendingImportUri = uri
+            backupPassphrase = ""
             showBackupImportDialog = true
         }
     }
@@ -301,7 +319,13 @@ fun ProfileScreen(
                             Text(if (syncVaultState.isSyncing) "Syncing…" else "Sync Now")
                         }
                         OutlinedButton(
-                            onClick = { viewModel.unlinkSyncVault() },
+                            onClick = {
+                                if (prefs.confirmDestructiveActions) {
+                                    showConfirmUnlinkVault = true
+                                } else {
+                                    viewModel.unlinkSyncVault()
+                                }
+                            },
                             modifier = Modifier
                                 .weight(1f)
                                 .testTag("unlink_sync_vault_button")
@@ -416,21 +440,199 @@ fun ProfileScreen(
             }
         }
 
+        // Kuro Workspace Folder & Managed Backups (v1.0005)
+        item(key = "workspace_folder_card") {
+            val hasWorkspace = workspaceSummary.treeUriString.isNotBlank()
+            KuroSurfaceCard(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("profile_workspace_card"),
+                contentPadding = PaddingValues(16.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Icon(Icons.Rounded.FolderOpen, null, tint = scheme.primary)
+                        Column {
+                            Text(
+                                "Kuro Workspace Folder",
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Text(
+                                if (hasWorkspace) {
+                                    "${workspaceSummary.displayName.ifBlank { "Selected Folder" }} • library/{series}/{episode}"
+                                } else {
+                                    "Pick one root folder for library/{series}/{episode}, downloads/, transcodes/ & backups/"
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = scheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                    if (hasWorkspace) {
+                        KuroBadge(text = "${workspaceSummary.totalMediaFiles} FILES")
+                    }
+                }
+
+                Spacer(Modifier.height(10.dp))
+                Text(
+                    "S3/R2 secret keys, JWT tokens & Sync Vault passphrases stay locked in Android Keystore and are never saved unencrypted inside this folder.",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = scheme.onSurfaceVariant
+                )
+
+                if (hasWorkspace) {
+                    Spacer(Modifier.height(10.dp))
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = scheme.surfaceContainerHigh,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 14.dp, vertical = 10.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text(
+                                "Series: ${workspaceSummary.librarySeriesCount}",
+                                style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"),
+                                fontWeight = FontWeight.SemiBold
+                            )
+                            Text(
+                                "Transcodes: ${workspaceSummary.transcodeCount}",
+                                style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"),
+                                fontWeight = FontWeight.SemiBold
+                            )
+                            Text(
+                                "Backups: ${workspaceBackups.size}",
+                                style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"),
+                                color = scheme.primary,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                    }
+                }
+
+                Spacer(Modifier.height(12.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                    Button(
+                        onClick = { workspaceFolderLauncher.launch(null) },
+                        modifier = Modifier
+                            .weight(1.1f)
+                            .testTag("profile_choose_workspace_button")
+                    ) {
+                        Icon(Icons.Rounded.CreateNewFolder, null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text(if (hasWorkspace) "Change Folder" else "Choose Folder")
+                    }
+                    if (hasWorkspace) {
+                        OutlinedButton(
+                            enabled = !isReindexingWorkspace,
+                            onClick = { viewModel.reindexDownloadsAndWorkspace() },
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("profile_reindex_workspace_button")
+                        ) {
+                            Icon(Icons.Rounded.Refresh, null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text(if (isReindexingWorkspace) "Scanning…" else "Reindex")
+                        }
+                    }
+                }
+
+                if (hasWorkspace && workspaceBackups.isNotEmpty()) {
+                    Spacer(Modifier.height(12.dp))
+                    Text(
+                        "Workspace Snapshots (backups/)",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = scheme.primary,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    Spacer(Modifier.height(6.dp))
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        workspaceBackups.take(5).forEach { bk ->
+                            Surface(
+                                shape = RoundedCornerShape(12.dp),
+                                color = scheme.surfaceContainerHigh,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .kuroBounceClick(pressedScale = 0.98f) {
+                                        pendingImportUri = Uri.parse(bk.uriString)
+                                        backupPassphrase = ""
+                                        showBackupImportDialog = true
+                                    }
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            bk.fileName,
+                                            style = MaterialTheme.typography.labelLarge,
+                                            fontWeight = FontWeight.SemiBold
+                                        )
+                                        Text(
+                                            "${(bk.sizeBytes / 1024).coerceAtLeast(1)} KB • Tap to restore",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = scheme.onSurfaceVariant
+                                        )
+                                    }
+                                    Icon(Icons.Rounded.Restore, contentDescription = "Restore backup", tint = scheme.primary)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
         // Encrypted Local Backup & Restore
         item(key = "local_backup") {
+            val hasWorkspace = workspaceSummary.treeUriString.isNotBlank()
             KuroSurfaceCard(modifier = Modifier.fillMaxWidth(), contentPadding = PaddingValues(16.dp)) {
-                Text("Encrypted Local Backup", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                Text("Encrypted Backup & Restore", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
                 Spacer(Modifier.height(4.dp))
                 Text(
-                    "Export a full AES-256-GCM .kurobackup snapshot including your encrypted S3/R2 storage keys anytime.",
+                    "Export a full AES-256-GCM .kurobackup snapshot to your Workspace backups/ folder or any external location.",
                     style = MaterialTheme.typography.bodySmall,
                     color = scheme.onSurfaceVariant
                 )
                 Spacer(Modifier.height(12.dp))
+                if (hasWorkspace) {
+                    Button(
+                        onClick = {
+                            backupPassphrase = ""
+                            exportBackupToWorkspaceMode = true
+                            showBackupExportDialog = true
+                        },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("export_workspace_backup_button")
+                    ) {
+                        Icon(Icons.Rounded.Backup, null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Save Snapshot to Workspace/backups/")
+                    }
+                    Spacer(Modifier.height(8.dp))
+                }
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
                     OutlinedButton(
                         onClick = {
                             backupPassphrase = ""
+                            exportBackupToWorkspaceMode = false
                             showBackupExportDialog = true
                         },
                         modifier = Modifier
@@ -439,7 +641,7 @@ fun ProfileScreen(
                     ) {
                         Icon(Icons.Rounded.Backup, null, modifier = Modifier.size(18.dp))
                         Spacer(Modifier.width(6.dp))
-                        Text("Export")
+                        Text("Export File")
                     }
                     OutlinedButton(
                         onClick = { importDocLauncher.launch(arrayOf("*/*")) },
@@ -449,7 +651,7 @@ fun ProfileScreen(
                     ) {
                         Icon(Icons.Rounded.Restore, null, modifier = Modifier.size(18.dp))
                         Spacer(Modifier.width(6.dp))
-                        Text("Restore")
+                        Text("Restore File")
                     }
                 }
             }
@@ -506,7 +708,7 @@ fun ProfileScreen(
     KuroDialog(
         visible = showBackupExportDialog,
         onDismissRequest = { showBackupExportDialog = false },
-        title = "Export Encrypted Backup",
+        title = if (exportBackupToWorkspaceMode) "Backup to Workspace/backups/" else "Export Encrypted Backup",
         subtitle = "Choose a strong passphrase to encrypt your .kurobackup file with AES-256-GCM.",
         confirmAction = {
             Button(
@@ -515,9 +717,13 @@ fun ProfileScreen(
                     pendingExportPass = backupPassphrase
                     pendingExportIncludeKeys = includeStorageKeys
                     showBackupExportDialog = false
-                    exportDocLauncher.launch("kuro_backup_${System.currentTimeMillis()}.kurobackup")
+                    if (exportBackupToWorkspaceMode) {
+                        viewModel.exportBackupToWorkspace(pendingExportPass, pendingExportIncludeKeys)
+                    } else {
+                        exportDocLauncher.launch("kuro_backup_${System.currentTimeMillis()}.kurobackup")
+                    }
                 }
-            ) { Text("Save File") }
+            ) { Text(if (exportBackupToWorkspaceMode) "Save to Workspace" else "Save File") }
         },
         dismissAction = {
             TextButton(onClick = { showBackupExportDialog = false }) { Text("Cancel") }
@@ -568,6 +774,17 @@ fun ProfileScreen(
             modifier = Modifier.fillMaxWidth()
         )
     }
+
+    KuroConfirmDialog(
+        visible = showConfirmUnlinkVault,
+        title = "Unlink Sync Vault?",
+        message = "This stops cross-device E2EE Firestore syncing on this phone. Your local library stays intact, and you can relink with your KURO passphrase anytime.",
+        confirmLabel = "Unlink Vault",
+        destructive = true,
+        icon = Icons.Rounded.LinkOff,
+        onConfirm = { viewModel.unlinkSyncVault() },
+        onDismiss = { showConfirmUnlinkVault = false }
+    )
 }
 
 @Composable

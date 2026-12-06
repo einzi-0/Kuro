@@ -83,12 +83,17 @@ import com.example.data.s3.S3ConnectionTestResult
 import com.example.data.s3.S3SigV4Signer
 import com.example.data.s3.UniversalS3Client
 import com.example.data.work.CloudIndexerWorker
+import com.example.data.storage.KuroFolderManager
+import com.example.data.storage.WorkspaceBackupFile
+import com.example.data.storage.WorkspaceSummary
 import com.example.media.AniSkipClient
 import com.example.media.AuthoritativePlaybackState
 import com.example.media.CastDiscoveryManager
 import com.example.media.FilmstripGenerator
 import com.example.media.KuroLanHttpServer
 import com.example.media.KuroPlayerController
+import com.example.media.KuroPreTranscoder
+import com.example.media.KuroTorrentServer
 import com.example.media.LanNsdDiscoveryManager
 import com.example.media.LoadedSubtitleTrack
 import com.example.media.LocalMediaFingerprint
@@ -98,9 +103,15 @@ import com.example.media.MediaFingerprintMatcher
 import com.example.media.MediaMatchEvaluation
 import com.example.media.MkvChapterParser
 import com.example.media.PlayerUiSnapshot
+import com.example.media.PreTranscodeState
 import com.example.media.SubtitleEngine
+import com.example.media.TorrentServerState
 import com.example.media.VoiceAudioController
 import com.example.media.WatchPartySyncEngine
+import com.example.notifications.KuroNotificationManager
+import androidx.annotation.OptIn
+import androidx.media3.common.util.UnstableApi
+import java.io.File
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -188,6 +199,11 @@ class KuroViewModel(
     val filmstripGenerator = FilmstripGenerator(appContext)
     val lanHttpServer = KuroLanHttpServer(appContext)
     val lanNsdManager = LanNsdDiscoveryManager(appContext)
+    val notificationManager = KuroNotificationManager(appContext)
+    val folderManager = KuroFolderManager(appContext)
+    val torrentServer = KuroTorrentServer(notificationManager)
+    @OptIn(UnstableApi::class)
+    val preTranscoder = KuroPreTranscoder(appContext, folderManager, notificationManager)
     private val cloudAutoIndexer = CloudAutoIndexer(
         s3Client = universalS3Client,
         aniListApi = aniListApi,
@@ -197,6 +213,18 @@ class KuroViewModel(
 
     val playerState: StateFlow<PlayerUiSnapshot> = playerController.state
     val audioEnergyFlow: StateFlow<Float> = playerController.audioEnergyFlow
+    val torrentServerState: StateFlow<TorrentServerState> = torrentServer.state
+    @OptIn(UnstableApi::class)
+    val preTranscodeState: StateFlow<PreTranscodeState> = preTranscoder.state
+
+    private val _workspaceSummary = MutableStateFlow(WorkspaceSummary())
+    val workspaceSummary: StateFlow<WorkspaceSummary> = _workspaceSummary.asStateFlow()
+
+    private val _workspaceBackups = MutableStateFlow<List<WorkspaceBackupFile>>(emptyList())
+    val workspaceBackups: StateFlow<List<WorkspaceBackupFile>> = _workspaceBackups.asStateFlow()
+
+    private val _isReindexingWorkspace = MutableStateFlow(false)
+    val isReindexingWorkspace: StateFlow<Boolean> = _isReindexingWorkspace.asStateFlow()
 
     /**
      * Recomposition-isolated root shell config: only emits when theme/wizard/display flags change.
@@ -209,7 +237,14 @@ class KuroViewModel(
                 audioReactiveGlow = p.audioReactiveGlow,
                 highRefreshRateEnabled = p.highRefreshRateEnabled,
                 autoRotateVideo = p.autoRotateVideo,
-                setupWizardCompleted = p.setupWizardCompleted
+                setupWizardCompleted = p.setupWizardCompleted,
+                pageTransitionStyle = p.pageTransitionStyle,
+                blurEffectsEnabled = p.blurEffectsEnabled,
+                swipeBetweenTabsEnabled = p.swipeBetweenTabsEnabled,
+                reduceMotionEnabled = p.reduceMotionEnabled,
+                autoEnterPipOnLeave = p.autoEnterPipOnLeave,
+                keepScreenOnInPlayer = p.keepScreenOnInPlayer,
+                showMiniPlayerProgressBar = p.showMiniPlayerProgressBar
             )
         }
         .distinctUntilChanged()
@@ -519,7 +554,8 @@ class KuroViewModel(
                 if (snap.isPlaying && snap.mediaId.isNotBlank()) {
                     tickCount++
                     val dayKey = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date())
-                    val completedNow = snap.durationMs > 0L && (snap.positionMs.toFloat() / snap.durationMs.toFloat()) >= 0.90f
+                    val watchPctThreshold = (prefs.value.markWatchedPercent.coerceIn(75, 98)) / 100f
+                    val completedNow = snap.durationMs > 0L && (snap.positionMs.toFloat() / snap.durationMs.toFloat()) >= watchPctThreshold
                     if (abs(snap.positionMs - lastProgressSavedMs) >= 4_000L) {
                         lastProgressSavedMs = snap.positionMs
                         val now = System.currentTimeMillis()
@@ -552,6 +588,128 @@ class KuroViewModel(
                         )
                     }
                 }
+            }
+        }
+
+        // Live Android Notification: Cloud S3/R2 Upload Progress
+        viewModelScope.launch {
+            var lastNotifiedPct = -1
+            var lastPhase: R2UploadPhase? = null
+            r2UploadState.collect { up ->
+                if (!prefs.value.notifyUploadProgress) {
+                    if (lastPhase != null && lastPhase != R2UploadPhase.IDLE) {
+                        notificationManager.cancelUploadNotification()
+                    }
+                    lastPhase = up.phase
+                    return@collect
+                }
+                val pct = (up.progressFraction * 100f).toInt().coerceIn(0, 100)
+                when (up.phase) {
+                    R2UploadPhase.INITIALIZING, R2UploadPhase.UPLOADING, R2UploadPhase.COMPLETING -> {
+                        if (pct != lastNotifiedPct || up.phase != lastPhase) {
+                            lastNotifiedPct = pct
+                            val speedMb = if (up.bytesPerSecond > 0L) {
+                                String.format(Locale.US, " • %.1f MB/s", up.bytesPerSecond / 1_048_576.0)
+                            } else ""
+                            val parts = if (up.totalParts > 0) "Part ${up.completedParts}/${up.totalParts}" else up.providerLabel
+                            notificationManager.showUploadProgress(
+                                fileName = up.fileName.ifBlank { "Watch Party video" },
+                                progressPercent = pct,
+                                detail = "$parts$speedMb"
+                            )
+                        }
+                    }
+                    R2UploadPhase.COMPLETED -> {
+                        if (lastPhase != R2UploadPhase.COMPLETED) {
+                            notificationManager.showUploadProgress(
+                                fileName = up.fileName.ifBlank { "Watch Party video" },
+                                progressPercent = 100,
+                                detail = "Uploaded to ${up.providerLabel.ifBlank { "Cloud" }}",
+                                completed = true
+                            )
+                        }
+                    }
+                    R2UploadPhase.FAILED -> {
+                        if (lastPhase != R2UploadPhase.FAILED) {
+                            notificationManager.showUploadProgress(
+                                fileName = up.fileName.ifBlank { "Upload" },
+                                progressPercent = pct,
+                                detail = up.errorMessage ?: "Upload failed",
+                                failed = true
+                            )
+                        }
+                    }
+                    R2UploadPhase.PAUSED -> {
+                        if (lastPhase != R2UploadPhase.PAUSED) {
+                            notificationManager.showUploadProgress(
+                                fileName = up.fileName.ifBlank { "Upload" },
+                                progressPercent = pct,
+                                detail = "Paused at $pct% — resume in Watch Party"
+                            )
+                        }
+                    }
+                    R2UploadPhase.IDLE, R2UploadPhase.CANCELLED -> {
+                        if (lastPhase != null && lastPhase != R2UploadPhase.IDLE && lastPhase != R2UploadPhase.COMPLETED) {
+                            notificationManager.cancelUploadNotification()
+                        }
+                        lastNotifiedPct = -1
+                    }
+                }
+                lastPhase = up.phase
+            }
+        }
+
+        // Live Android Notification: Offline KRV2 Vault Download Progress
+        viewModelScope.launch {
+            var activeDownloadingIds = emptySet<String>()
+            var lastDownloadPct = -1
+            vaultItems.collect { items ->
+                if (!prefs.value.notifyDownloadProgress) {
+                    activeDownloadingIds = emptySet()
+                    return@collect
+                }
+                val downloading = items.filter { it.downloadState == "DOWNLOADING" || it.downloadState == "QUEUED" }
+                if (downloading.isNotEmpty()) {
+                    val primary = downloading.first()
+                    val pct = (primary.progress * 100f).toInt().coerceIn(0, 100)
+                    if (pct != lastDownloadPct || primary.itemId !in activeDownloadingIds) {
+                        lastDownloadPct = pct
+                        val queueNote = if (downloading.size > 1) " (+${downloading.size - 1} queued)" else ""
+                        notificationManager.showDownloadProgress(
+                            title = primary.title,
+                            progressPercent = pct,
+                            detail = "Encrypting KRV2 offline cache$queueNote"
+                        )
+                    }
+                    activeDownloadingIds = downloading.map { it.itemId }.toSet()
+                } else if (activeDownloadingIds.isNotEmpty()) {
+                    val finished = items.firstOrNull { it.itemId in activeDownloadingIds && it.downloadState == "ENCRYPTED" }
+                    val failedItem = items.firstOrNull { it.itemId in activeDownloadingIds && it.downloadState == "FAILED" }
+                    if (finished != null) {
+                        notificationManager.showDownloadProgress(
+                            title = finished.title,
+                            progressPercent = 100,
+                            detail = "Saved in encrypted KRV2 Vault",
+                            completed = true
+                        )
+                    } else if (failedItem != null) {
+                        notificationManager.showDownloadProgress(
+                            title = failedItem.title,
+                            progressPercent = 0,
+                            detail = "Download failed — tap to retry",
+                            failed = true
+                        )
+                    }
+                    activeDownloadingIds = emptySet()
+                    lastDownloadPct = -1
+                }
+            }
+        }
+
+        // Workspace folder summary & backups watcher
+        viewModelScope.launch {
+            prefs.map { it.workspaceTreeUri }.distinctUntilChanged().collect { uriStr ->
+                refreshWorkspaceInfoInternal(uriStr)
             }
         }
     }
@@ -593,7 +751,7 @@ class KuroViewModel(
             }
         }
         val upNext = LibrarySeriesOrganizer.findUpNextEpisode(snap.mediaId, libraryItems.value)
-        if (upNext != null && _activeRoom.value == null) {
+        if (upNext != null && _activeRoom.value == null && prefs.value.autoPlayNextEpisode) {
             playLibraryItem(upNext)
             showToast("Auto-playing next: ${upNext.title}")
         }
@@ -1032,7 +1190,7 @@ class KuroViewModel(
         viewModelScope.launch {
             _isFetchingMetadata.value = true
             val parsed = ReleaseFilenameParser.parse(rawFilenameOrTitle.ifBlank { sourceUrl.substringAfterLast('/') })
-            val aniMeta = if (mediaKind == MediaKind.VIDEO && parsed.cleanTitle.length >= 2) {
+            val aniMeta = if (prefs.value.autoEnrichAniListOnImport && mediaKind == MediaKind.VIDEO && parsed.cleanTitle.length >= 2) {
                 aniListApi.searchAnime(parsed.cleanTitle)
             } else null
 
@@ -1259,6 +1417,41 @@ class KuroViewModel(
 
     fun playLibraryItem(item: LibraryItem) {
         viewModelScope.launch {
+            val p = prefs.value
+            val startPos = when {
+                item.isCompleted -> 0L
+                item.lastPositionMs < p.resumeThresholdSeconds * 1000L -> 0L
+                else -> item.lastPositionMs
+            }
+
+            // Direct Magnet / Torrent Stream: automatically spin up KuroTorrentServer on localhost!
+            if (item.sourceUrl.startsWith("magnet:", ignoreCase = true)) {
+                val res = withContext(Dispatchers.IO) {
+                    torrentServer.startForMagnet(
+                        magnetUri = item.sourceUrl,
+                        p2pBridgeBaseUrl = p.serverConfig.p2pBridgeUrl,
+                        preferredPort = p.torrentServerPort,
+                        notifyProgress = p.notifyTorrentServer
+                    )
+                }
+                res.onSuccess { st ->
+                    playerController.loadAndPlay(
+                        mediaId = item.id,
+                        title = item.title.ifBlank { st.title },
+                        rawSourceUrl = st.localStreamUrl,
+                        coverUrl = item.coverUrl,
+                        startPositionMs = startPos
+                    )
+                    if (!p.rememberPlaybackSpeed) {
+                        playerController.setPlaybackSpeed(p.defaultPlaybackSpeed)
+                    }
+                    showToast("Torrent server active on port ${st.port} (${st.peersDiscovered} peers)")
+                }.onFailure { err ->
+                    showToast("Torrent start failed: ${err.localizedMessage ?: "invalid magnet"}")
+                }
+                return@launch
+            }
+
             // Re-sign fresh URL on demand if this library item belongs to an S3 storage profile!
             val freshUrl = if (item.storageProfileId.isNotBlank() && item.storageObjectKey.isNotBlank()) {
                 val sp = storageProfileRepo.getProfileById(item.storageProfileId)
@@ -1275,8 +1468,380 @@ class KuroViewModel(
                 title = item.title,
                 rawSourceUrl = freshUrl,
                 coverUrl = item.coverUrl,
-                startPositionMs = if (item.isCompleted) 0L else item.lastPositionMs
+                startPositionMs = startPos
             )
+            if (!p.rememberPlaybackSpeed) {
+                playerController.setPlaybackSpeed(p.defaultPlaybackSpeed)
+            }
+        }
+    }
+
+    // ─── v1.0005 DIRECT TORRENT / MAGNET STREAMING SERVER ───
+
+    fun playOrAddMagnetStream(
+        magnetUri: String,
+        category: String = "Watching",
+        playImmediately: Boolean = true,
+        onReadyToPlay: () -> Unit = {}
+    ) {
+        val clean = magnetUri.trim()
+        val parsed = KuroTorrentServer.parseMagnetUri(clean)
+        if (parsed == null) {
+            showToast("Enter a valid magnet:?xt=urn:btih:... link")
+            return
+        }
+        viewModelScope.launch {
+            val existing = libraryItems.value.firstOrNull {
+                it.sourceUrl.equals(clean, ignoreCase = true) ||
+                    it.sourceUrl.contains(parsed.infoHashHex, ignoreCase = true)
+            }
+            val itemId = existing?.id ?: "tor_${UUID.randomUUID().toString().replace("-", "").take(12)}"
+            if (existing == null) {
+                val release = ReleaseFilenameParser.parse(parsed.displayName)
+                val aniMeta = if (prefs.value.autoEnrichAniListOnImport && release.cleanTitle.length >= 2) {
+                    aniListApi.searchAnime(release.cleanTitle)
+                } else null
+                val entity = LocalLibraryEntity(
+                    id = itemId,
+                    userId = currentUserId,
+                    title = aniMeta?.title ?: release.cleanTitle.ifBlank { parsed.displayName },
+                    rawFilename = parsed.displayName,
+                    sourceUrl = clean,
+                    sourceType = MediaSourceType.P2P_TORRENT.name,
+                    releaseGroup = release.releaseGroup,
+                    resolution = release.resolution,
+                    episodeNumber = release.episodeNumber,
+                    anilistId = aniMeta?.anilistId ?: 0,
+                    coverUrl = aniMeta?.coverUrl.orEmpty(),
+                    bannerUrl = aniMeta?.bannerUrl.orEmpty(),
+                    synopsis = aniMeta?.synopsis.orEmpty(),
+                    genresCsv = aniMeta?.genres?.joinToString("|").orEmpty(),
+                    mediaKind = MediaKind.VIDEO.name,
+                    lastPositionMs = 0L,
+                    durationMs = 0L,
+                    pendingSync = false,
+                    updatedAtMs = System.currentTimeMillis(),
+                    category = category.ifBlank { "Watching" },
+                    watched = false,
+                    storageProfileId = "",
+                    storageObjectKey = ""
+                )
+                withContext(Dispatchers.IO) {
+                    database.offlineMirrorDao().upsertLibraryItem(entity)
+                }
+            }
+
+            if (playImmediately || prefs.value.torrentAutoStartServer) {
+                val p = prefs.value
+                val res = withContext(Dispatchers.IO) {
+                    torrentServer.startForMagnet(
+                        magnetUri = clean,
+                        p2pBridgeBaseUrl = p.serverConfig.p2pBridgeUrl,
+                        preferredPort = p.torrentServerPort,
+                        notifyProgress = p.notifyTorrentServer
+                    )
+                }
+                res.onSuccess { st ->
+                    if (playImmediately) {
+                        playerController.loadAndPlay(
+                            mediaId = itemId,
+                            title = existing?.title ?: parsed.displayName,
+                            rawSourceUrl = st.localStreamUrl,
+                            coverUrl = existing?.coverUrl.orEmpty()
+                        )
+                        onReadyToPlay()
+                    }
+                    showToast("Torrent Server running on 127.0.0.1:${st.port}")
+                }.onFailure { err ->
+                    showToast("Torrent Server error: ${err.localizedMessage ?: "failed"}")
+                }
+            } else {
+                showToast("Added magnet to library: ${parsed.displayName}")
+            }
+        }
+    }
+
+    fun stopTorrentServer() {
+        torrentServer.stop()
+        showToast("Stopped local Torrent streaming server")
+    }
+
+    // ─── v1.0005 PRE-PLAYBACK VIDEO TRANSCODING (MEDIA3 TRANSFORMER) ───
+
+    @OptIn(UnstableApi::class)
+    fun startPreTranscodeForItem(
+        item: LibraryItem,
+        profile: TranscodeProfile = prefs.value.preTranscodeTargetProfile,
+        autoPlayWhenDone: Boolean = false,
+        onReadyToPlay: () -> Unit = {}
+    ) {
+        viewModelScope.launch {
+            val resolvedSource = if (item.storageProfileId.isNotBlank() && item.storageObjectKey.isNotBlank()) {
+                val sp = storageProfileRepo.getProfileById(item.storageProfileId)
+                if (sp != null && sp.isConfiguredForS3) {
+                    S3SigV4Signer.buildPlaybackUrl(sp, item.storageObjectKey)
+                } else item.sourceUrl
+            } else if (item.sourceUrl.startsWith("magnet:", ignoreCase = true)) {
+                val res = withContext(Dispatchers.IO) {
+                    torrentServer.startForMagnet(
+                        magnetUri = item.sourceUrl,
+                        p2pBridgeBaseUrl = prefs.value.serverConfig.p2pBridgeUrl,
+                        preferredPort = prefs.value.torrentServerPort,
+                        notifyProgress = prefs.value.notifyTorrentServer
+                    )
+                }
+                res.getOrNull()?.localStreamUrl ?: run {
+                    showToast("Start torrent stream before pre-transcoding")
+                    return@launch
+                }
+            } else {
+                playerController.resolveStreamUrl(item.sourceUrl)
+            }
+
+            val workspaceUri = if (prefs.value.preTranscodeSaveToWorkspace) prefs.value.workspaceTreeUri else ""
+            showToast("Pre-transcoding ${item.title} (${profile.label})…")
+
+            preTranscoder.startPreTranscode(
+                mediaId = item.id,
+                title = item.title,
+                sourceUrl = resolvedSource,
+                profile = profile,
+                workspaceTreeUriString = workspaceUri,
+                notifyProgress = prefs.value.notifyTranscodeProgress,
+                onCompleted = { outputUriString ->
+                    viewModelScope.launch(Dispatchers.IO) {
+                        val newId = "tr_${UUID.randomUUID().toString().replace("-", "").take(12)}"
+                        val now = System.currentTimeMillis()
+                        val transcodedEntity = LocalLibraryEntity(
+                            id = newId,
+                            userId = currentUserId,
+                            title = "${item.title} (${profile.label})",
+                            rawFilename = "${KuroFolderManager.sanitizePathSegment(item.title)}_${profile.name.lowercase()}.mp4",
+                            sourceUrl = outputUriString,
+                            sourceType = MediaSourceType.LOCAL_SAF.name,
+                            releaseGroup = "Kuro Transcode",
+                            resolution = profile.label,
+                            episodeNumber = item.episodeNumber,
+                            anilistId = item.anilistId,
+                            coverUrl = item.coverUrl,
+                            bannerUrl = item.bannerUrl,
+                            synopsis = item.synopsis,
+                            genresCsv = item.genres.joinToString("|"),
+                            mediaKind = MediaKind.VIDEO.name,
+                            lastPositionMs = 0L,
+                            durationMs = item.durationMs,
+                            pendingSync = false,
+                            updatedAtMs = now,
+                            category = item.category.ifBlank { "Watching" },
+                            watched = false,
+                            storageProfileId = "",
+                            storageObjectKey = ""
+                        )
+                        database.offlineMirrorDao().upsertLibraryItem(transcodedEntity)
+                        refreshWorkspaceInfoInternal(prefs.value.workspaceTreeUri)
+                        withContext(Dispatchers.Main) {
+                            showToast("Pre-transcode finished: ${item.title}")
+                            if (autoPlayWhenDone) {
+                                playerController.loadAndPlay(
+                                    mediaId = newId,
+                                    title = transcodedEntity.title,
+                                    rawSourceUrl = outputUriString,
+                                    coverUrl = item.coverUrl
+                                )
+                                onReadyToPlay()
+                            }
+                        }
+                    }
+                },
+                onError = { err ->
+                    viewModelScope.launch(Dispatchers.Main) {
+                        showToast("Pre-transcode error: $err")
+                    }
+                }
+            )
+        }
+    }
+
+    @OptIn(UnstableApi::class)
+    fun cancelPreTranscode() {
+        preTranscoder.cancel()
+        showToast("Cancelled pre-transcode")
+    }
+
+    // ─── v1.0005 KURO WORKSPACE FOLDER (`library/{series}/{episode}`) & FOLDER IMPORTS ───
+
+    fun configureWorkspaceFolder(treeUri: Uri, autoReindex: Boolean = true) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val res = folderManager.ensureWorkspaceStructure(treeUri)
+            res.onSuccess { summary ->
+                preferences.saveWorkspaceFolder(summary.treeUriString, summary.displayName)
+                _workspaceSummary.value = summary
+                _workspaceBackups.value = folderManager.listWorkspaceBackups(summary.treeUriString)
+                withContext(Dispatchers.Main) {
+                    showToast("Workspace ready: ${summary.displayName}/library/{series}/{ep}")
+                }
+                if (autoReindex) {
+                    reindexDownloadsAndWorkspace()
+                }
+            }.onFailure { err ->
+                withContext(Dispatchers.Main) {
+                    showToast("Folder setup failed: ${err.localizedMessage ?: "error"}")
+                }
+            }
+        }
+    }
+
+    fun refreshWorkspaceInfo() {
+        viewModelScope.launch(Dispatchers.IO) {
+            refreshWorkspaceInfoInternal(prefs.value.workspaceTreeUri)
+        }
+    }
+
+    private suspend fun refreshWorkspaceInfoInternal(uriStr: String) = withContext(Dispatchers.IO) {
+        if (uriStr.isBlank()) {
+            _workspaceSummary.value = WorkspaceSummary()
+            _workspaceBackups.value = emptyList()
+            return@withContext
+        }
+        _workspaceSummary.value = folderManager.inspectWorkspace(uriStr)
+        _workspaceBackups.value = folderManager.listWorkspaceBackups(uriStr)
+    }
+
+    fun importFolderToLibrary(treeUri: Uri, category: String = "Watching") {
+        viewModelScope.launch(Dispatchers.IO) {
+            _isReindexingWorkspace.value = true
+            folderManager.persistTreePermission(treeUri)
+            val scanned = folderManager.scanFolderForMedia(
+                treeUri = treeUri,
+                maxDepth = prefs.value.scanSubfoldersDepth
+            )
+            val addedCount = upsertScannedFilesToLibrary(scanned, category)
+            _isReindexingWorkspace.value = false
+            withContext(Dispatchers.Main) {
+                showToast(
+                    if (addedCount > 0) "Imported $addedCount episode(s) organized by folder"
+                    else if (scanned.isEmpty()) "No supported video/audio files found in folder"
+                    else "All ${scanned.size} files from folder are already in Library"
+                )
+            }
+        }
+    }
+
+    fun reindexDownloadsAndWorkspace() {
+        val treeUriStr = prefs.value.workspaceTreeUri
+        if (treeUriStr.isBlank()) {
+            showToast("Choose a Kuro Workspace folder in Studio or Profile first")
+            return
+        }
+        viewModelScope.launch(Dispatchers.IO) {
+            _isReindexingWorkspace.value = true
+            val treeUri = Uri.parse(treeUriStr)
+            val scanned = folderManager.scanFolderForMedia(
+                treeUri = treeUri,
+                maxDepth = prefs.value.scanSubfoldersDepth
+            )
+            val addedCount = upsertScannedFilesToLibrary(scanned, category = "Watching")
+            refreshWorkspaceInfoInternal(treeUriStr)
+            _isReindexingWorkspace.value = false
+            withContext(Dispatchers.Main) {
+                showToast(
+                    if (addedCount > 0) "Reindexed workspace • discovered $addedCount new file(s)"
+                    else "Workspace up to date (${scanned.size} local media files)"
+                )
+            }
+        }
+    }
+
+    private suspend fun upsertScannedFilesToLibrary(
+        scanned: List<com.example.data.storage.ScannedMediaFile>,
+        category: String
+    ): Int {
+        if (scanned.isEmpty()) return 0
+        val existingUrls = libraryItems.value.map { it.sourceUrl }.toHashSet()
+        val seriesMetaCache = HashMap<String, com.example.data.network.AniListMediaMetadata?>()
+        val enrich = prefs.value.autoEnrichAniListOnImport
+        var added = 0
+        val now = System.currentTimeMillis()
+        for (file in scanned) {
+            if (file.uriString in existingUrls) continue
+            val parsed = ReleaseFilenameParser.parse(file.fileName)
+            val folderSeriesName = file.seriesFolderName
+                .takeIf { it.isNotBlank() && !it.equals("library", true) && !it.equals("downloads", true) && !it.equals("transcodes", true) }
+                ?: parsed.cleanTitle.ifBlank { file.fileName.substringBeforeLast('.') }
+
+            val aniMeta = if (enrich && !file.isAudio && folderSeriesName.length >= 2) {
+                seriesMetaCache.getOrPut(folderSeriesName.lowercase()) {
+                    aniListApi.searchAnime(folderSeriesName)
+                }
+            } else null
+
+            val itemId = "lib_${UUID.randomUUID().toString().replace("-", "").take(14)}"
+            val entity = LocalLibraryEntity(
+                id = itemId,
+                userId = currentUserId,
+                title = aniMeta?.title ?: folderSeriesName,
+                rawFilename = file.fileName,
+                sourceUrl = file.uriString,
+                sourceType = MediaSourceType.LOCAL_SAF.name,
+                releaseGroup = parsed.releaseGroup,
+                resolution = parsed.resolution,
+                episodeNumber = parsed.episodeNumber,
+                anilistId = aniMeta?.anilistId ?: 0,
+                coverUrl = aniMeta?.coverUrl.orEmpty(),
+                bannerUrl = aniMeta?.bannerUrl.orEmpty(),
+                synopsis = aniMeta?.synopsis.orEmpty(),
+                genresCsv = aniMeta?.genres?.joinToString("|").orEmpty(),
+                mediaKind = if (file.isAudio) MediaKind.AUDIO.name else MediaKind.VIDEO.name,
+                lastPositionMs = 0L,
+                durationMs = 0L,
+                pendingSync = false,
+                updatedAtMs = now + added,
+                category = category.ifBlank { "Watching" },
+                watched = false,
+                storageProfileId = "",
+                storageObjectKey = ""
+            )
+            database.offlineMirrorDao().upsertLibraryItem(entity)
+            existingUrls.add(file.uriString)
+            added++
+        }
+        return added
+    }
+
+    fun exportBackupToWorkspace(passphrase: String, includeStorageKeys: Boolean) {
+        val treeUriStr = prefs.value.workspaceTreeUri
+        if (treeUriStr.isBlank()) {
+            showToast("Configure a Kuro Workspace folder first")
+            return
+        }
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching {
+                val p = prefs.value
+                val playlists = database.offlineMirrorDao().observeAllPlaylists().first().map { it.toDomain() }
+                val encrypted = KuroBackupManager.exportEncrypted(
+                    passphrase = passphrase,
+                    profile = p.profile,
+                    categories = categories.value,
+                    library = libraryItems.value,
+                    playlists = playlists,
+                    bookmarks = bookmarks.value,
+                    storageProfiles = storageProfiles.value,
+                    includeStorageCredentials = includeStorageKeys
+                )
+                val stamp = SimpleDateFormat("yyyyMMdd_HHmm", Locale.US).format(Date())
+                val fileName = "kuro_backup_$stamp.kurobackup"
+                folderManager.writeBackupToWorkspace(Uri.parse(treeUriStr), fileName, encrypted).getOrThrow()
+                fileName
+            }.onSuccess { fileName ->
+                refreshWorkspaceInfoInternal(treeUriStr)
+                withContext(Dispatchers.Main) {
+                    showToast("Saved $fileName in Workspace/backups/")
+                }
+            }.onFailure { err ->
+                withContext(Dispatchers.Main) {
+                    showToast("Workspace backup failed: ${err.localizedMessage ?: "error"}")
+                }
+            }
         }
     }
 
@@ -1725,6 +2290,51 @@ class KuroViewModel(
     fun setTranscodeProfile(profile: TranscodeProfile) = viewModelScope.launch {
         preferences.setTranscodeProfile(profile)
         playerController.selectTranscodeProfile(profile)
+    }
+    fun setShowStatsOverlay(enabled: Boolean) = viewModelScope.launch {
+        preferences.setShowStatsOverlay(enabled)
+    }
+    fun setBooleanSetting(keyName: String, value: Boolean) = viewModelScope.launch {
+        preferences.setBooleanSetting(keyName, value)
+    }
+    fun setIntSetting(keyName: String, value: Int) = viewModelScope.launch {
+        preferences.setIntSetting(keyName, value)
+    }
+    fun setFloatSetting(keyName: String, value: Float) = viewModelScope.launch {
+        preferences.setFloatSetting(keyName, value)
+    }
+    fun setPageTransitionStyle(style: String) = viewModelScope.launch {
+        preferences.setPageTransitionStyle(style)
+        showToast("Page transition: ${style.replace('_', ' ')}")
+    }
+    fun setPreTranscodeTargetProfile(profile: TranscodeProfile) = viewModelScope.launch {
+        preferences.setPreTranscodeTargetProfile(profile)
+    }
+    fun resetStudioPreferencesToDefaults() = viewModelScope.launch {
+        preferences.resetStudioPreferencesToDefaults()
+        showToast("Reset Studio preferences to defaults")
+    }
+    fun clearTemporaryCache() = viewModelScope.launch(Dispatchers.IO) {
+        var bytesCleared = 0L
+        runCatching {
+            val transcodeDir = File(appContext.cacheDir, "kuro_transcodes")
+            if (transcodeDir.exists()) {
+                transcodeDir.walkTopDown().forEach { f ->
+                    if (f.isFile) bytesCleared += f.length()
+                }
+                transcodeDir.deleteRecursively()
+            }
+            appContext.cacheDir.listFiles()?.forEach { f ->
+                if (f.name.startsWith("image_cache") || f.name.endsWith(".tmp")) {
+                    f.walkTopDown().forEach { sub -> if (sub.isFile) bytesCleared += sub.length() }
+                    f.deleteRecursively()
+                }
+            }
+        }
+        val mb = String.format(Locale.US, "%.1f MB", bytesCleared / 1_048_576.0)
+        withContext(Dispatchers.Main) {
+            showToast("Cleared $mb temporary cache")
+        }
     }
 
     fun saveServerConfig(config: ServerConfig) = viewModelScope.launch {
@@ -2556,6 +3166,7 @@ class KuroViewModel(
         return appContext.contentResolver.openAssetFileDescriptor(uri, "r")?.use { it.length.coerceAtLeast(0L) } ?: 0L
     }
 
+    @OptIn(UnstableApi::class)
     override fun onCleared() {
         super.onCleared()
         detachRoomObservers()
@@ -2567,6 +3178,8 @@ class KuroViewModel(
         voiceController.stopVoiceCapture()
         lanNsdManager.release()
         lanHttpServer.stop()
+        torrentServer.stop()
+        preTranscoder.cancel()
         filmstripGenerator.release()
         playerController.release()
     }
@@ -2678,7 +3291,14 @@ data class KuroShellConfig(
     val audioReactiveGlow: Boolean = true,
     val highRefreshRateEnabled: Boolean = true,
     val autoRotateVideo: Boolean = true,
-    val setupWizardCompleted: Boolean = false
+    val setupWizardCompleted: Boolean = false,
+    val pageTransitionStyle: String = "SLIDE_FADE",
+    val blurEffectsEnabled: Boolean = true,
+    val swipeBetweenTabsEnabled: Boolean = true,
+    val reduceMotionEnabled: Boolean = false,
+    val autoEnterPipOnLeave: Boolean = true,
+    val keepScreenOnInPlayer: Boolean = true,
+    val showMiniPlayerProgressBar: Boolean = true
 )
 
 @Immutable

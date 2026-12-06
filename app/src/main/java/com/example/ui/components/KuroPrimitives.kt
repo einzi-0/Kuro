@@ -12,9 +12,11 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
+import android.os.Build
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsDraggedAsState
 import androidx.compose.foundation.interaction.collectIsPressedAsState
@@ -36,9 +38,12 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.ripple
@@ -50,9 +55,11 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -706,5 +713,122 @@ fun KuroFloatingToastPill(
                 overflow = TextOverflow.Ellipsis
             )
         }
+    }
+}
+
+/**
+ * Reusable confirmation dialog built on [KuroDialog] for destructive or heavy actions.
+ */
+@Composable
+fun KuroConfirmDialog(
+    visible: Boolean,
+    title: String,
+    message: String,
+    confirmLabel: String = "Confirm",
+    dismissLabel: String = "Cancel",
+    destructive: Boolean = false,
+    icon: ImageVector? = null,
+    onConfirm: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    val scheme = MaterialTheme.colorScheme
+    KuroDialog(
+        visible = visible,
+        onDismissRequest = onDismiss,
+        title = title,
+        subtitle = null,
+        dismissAction = {
+            OutlinedButton(
+                onClick = onDismiss,
+                modifier = Modifier.testTag("confirm_dialog_cancel")
+            ) {
+                Text(dismissLabel)
+            }
+        },
+        confirmAction = {
+            Button(
+                onClick = {
+                    onConfirm()
+                    onDismiss()
+                },
+                colors = if (destructive) {
+                    ButtonDefaults.buttonColors(
+                        containerColor = scheme.error,
+                        contentColor = scheme.onError
+                    )
+                } else {
+                    ButtonDefaults.buttonColors()
+                },
+                modifier = Modifier.testTag("confirm_dialog_confirm")
+            ) {
+                Text(confirmLabel)
+            }
+        }
+    ) {
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            verticalAlignment = Alignment.Top
+        ) {
+            if (icon != null) {
+                Icon(
+                    imageVector = icon,
+                    contentDescription = null,
+                    tint = if (destructive) scheme.error else scheme.primary,
+                    modifier = Modifier.size(22.dp)
+                )
+            }
+            Text(
+                text = message,
+                style = MaterialTheme.typography.bodyMedium,
+                color = scheme.onSurfaceVariant
+            )
+        }
+    }
+}
+
+/**
+ * Applies hardware RenderEffect blur on Android 12+ (API 31+) ONLY when enabled and not in Low-End Mode.
+ * Never use inside scrolling LazyLists — reserved for modal backdrop dimming, player glass HUD, and header cards.
+ */
+@Composable
+fun Modifier.kuroBackdropBlur(
+    active: Boolean,
+    radiusDp: Dp = 14.dp
+): Modifier {
+    val lowEnd = LocalLowEndMode.current
+    return if (active && !lowEnd && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+        this.blur(radiusDp)
+    } else {
+        this
+    }
+}
+
+/**
+ * Clean horizontal swipe stepper for switching categories or sub-tabs without fighting vertical list scrolls.
+ */
+fun Modifier.kuroHorizontalSwipeStepper(
+    enabled: Boolean = true,
+    thresholdPx: Float = 110f,
+    onSwipeNext: () -> Unit,
+    onSwipePrev: () -> Unit
+): Modifier {
+    if (!enabled) return this
+    return this.pointerInput(enabled, thresholdPx) {
+        var totalDrag = 0f
+        detectHorizontalDragGestures(
+            onDragStart = { totalDrag = 0f },
+            onDragEnd = {
+                if (totalDrag <= -thresholdPx) {
+                    onSwipeNext()
+                } else if (totalDrag >= thresholdPx) {
+                    onSwipePrev()
+                }
+                totalDrag = 0f
+            },
+            onDragCancel = { totalDrag = 0f },
+            onHorizontalDrag = { _, dragAmount ->
+                totalDrag += dragAmount
+            }
+        )
     }
 }

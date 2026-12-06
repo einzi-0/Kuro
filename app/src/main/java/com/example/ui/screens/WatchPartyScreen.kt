@@ -87,6 +87,7 @@ import com.example.data.model.LanServerStatus
 import com.example.data.model.R2UploadPhase
 import com.example.data.model.WatchRoomMode
 import com.example.ui.components.KuroBadge
+import com.example.ui.components.KuroConfirmDialog
 import com.example.ui.components.KuroDialog
 import com.example.ui.components.KuroLottieAccent
 import com.example.ui.components.KuroLottieVisual
@@ -94,6 +95,7 @@ import com.example.ui.components.KuroSegmentedTabs
 import com.example.ui.components.KuroSurfaceCard
 import com.example.ui.components.ReactionEmojis
 import com.example.ui.components.kuroBounceClick
+import com.example.ui.components.kuroHorizontalSwipeStepper
 import com.example.ui.theme.KuroMotion
 import com.example.ui.theme.LocalBottomChromePadding
 import com.example.viewmodel.KuroViewModel
@@ -122,6 +124,7 @@ fun WatchPartyScreen(
     val isLanScanning by viewModel.isLanScanning.collectAsStateWithLifecycle()
     val ntpMetrics by viewModel.ntpMetrics.collectAsStateWithLifecycle()
     val roomQueue by viewModel.roomQueue.collectAsStateWithLifecycle()
+    val prefs by viewModel.prefs.collectAsStateWithLifecycle()
 
     var roomTitle by remember { mutableStateOf("") }
     var mediaUrl by remember { mutableStateOf("") }
@@ -132,6 +135,8 @@ fun WatchPartyScreen(
         mutableStateOf(storageProfiles.firstOrNull { it.isDefault } ?: storageProfiles.firstOrNull())
     }
     var showQrInviteDialog by remember { mutableStateOf(false) }
+    var showConfirmLeaveRoom by remember { mutableStateOf(false) }
+    var showConfirmCancelUpload by remember { mutableStateOf(false) }
 
     // Segmented views eliminate stacked vertical card walls
     var lobbySegment by remember { mutableIntStateOf(0) } // 0=Join, 1=Host, 2=LAN Wi-Fi
@@ -155,6 +160,23 @@ fun WatchPartyScreen(
         modifier = Modifier
             .fillMaxSize()
             .statusBarsPadding()
+            .kuroHorizontalSwipeStepper(
+                enabled = prefs.swipeBetweenCategoriesEnabled,
+                onSwipeNext = {
+                    if (activeRoom == null) {
+                        if (lobbySegment < 2) lobbySegment++
+                    } else {
+                        if (roomSegment < 2) roomSegment++
+                    }
+                },
+                onSwipePrev = {
+                    if (activeRoom == null) {
+                        if (lobbySegment > 0) lobbySegment--
+                    } else {
+                        if (roomSegment > 0) roomSegment--
+                    }
+                }
+            )
             .testTag("watch_party_screen_root"),
         contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 12.dp, bottom = bottomPadding),
         verticalArrangement = Arrangement.spacedBy(14.dp)
@@ -434,7 +456,13 @@ fun WatchPartyScreen(
                             }
                         }
                         IconButton(
-                            onClick = { if (isHost) viewModel.endWatchRoom() else viewModel.leaveWatchRoom() },
+                            onClick = {
+                                if (prefs.confirmDestructiveActions) {
+                                    showConfirmLeaveRoom = true
+                                } else {
+                                    if (isHost) viewModel.endWatchRoom() else viewModel.leaveWatchRoom()
+                                }
+                            },
                             modifier = Modifier.testTag("leave_room_button")
                         ) {
                             Icon(
@@ -623,7 +651,15 @@ fun WatchPartyScreen(
                                             Spacer(Modifier.width(4.dp))
                                             Text("Pause")
                                         }
-                                        TextButton(onClick = { viewModel.cancelActiveUpload() }) { Text("Cancel") }
+                                        TextButton(
+                                            onClick = {
+                                                if (prefs.confirmDestructiveActions) {
+                                                    showConfirmCancelUpload = true
+                                                } else {
+                                                    viewModel.cancelActiveUpload()
+                                                }
+                                            }
+                                        ) { Text("Cancel") }
                                     } else if (canResumeUpload) {
                                         Button(
                                             onClick = { viewModel.resumeDirectS3Upload() },
@@ -787,6 +823,36 @@ fun WatchPartyScreen(
             }
         }
     }
+
+    val leaveRoom = activeRoom
+    val leaveIsHost = leaveRoom != null && viewModel.isCurrentUserRoomHost(leaveRoom)
+    KuroConfirmDialog(
+        visible = showConfirmLeaveRoom && leaveRoom != null,
+        title = if (leaveIsHost) "End Watch Party?" else "Leave Watch Party?",
+        message = if (leaveIsHost) {
+            "Ending '${leaveRoom?.title.orEmpty()}' will disconnect all viewers in room ${leaveRoom?.roomCode.orEmpty()}."
+        } else {
+            "Leave '${leaveRoom?.title.orEmpty()}'? You can rejoin anytime using code ${leaveRoom?.roomCode.orEmpty()}."
+        },
+        confirmLabel = if (leaveIsHost) "End Party" else "Leave Party",
+        destructive = true,
+        icon = Icons.AutoMirrored.Rounded.ExitToApp,
+        onConfirm = {
+            if (leaveIsHost) viewModel.endWatchRoom() else viewModel.leaveWatchRoom()
+        },
+        onDismiss = { showConfirmLeaveRoom = false }
+    )
+
+    KuroConfirmDialog(
+        visible = showConfirmCancelUpload,
+        title = "Cancel Cloud Upload?",
+        message = "Stop uploading '${uploadState.fileName}'? Partial chunks will be discarded.",
+        confirmLabel = "Cancel Upload",
+        destructive = true,
+        icon = Icons.Rounded.Stop,
+        onConfirm = { viewModel.cancelActiveUpload() },
+        onDismiss = { showConfirmCancelUpload = false }
+    )
 
     // Compose Unstyled Visual Room Invite QR Dialog
     val inviteRoom = activeRoom

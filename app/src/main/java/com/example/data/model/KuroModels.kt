@@ -189,7 +189,10 @@ enum class TranscodeProfile(val id: String, val label: String, val badge: String
     ORIGINAL("original", "Original Passthrough", "RAW / MKV"),
     HIRES_FLAC("hires_flac", "Hi-Res Audio 24-bit", "FLAC 96kHz"),
     OPUS_BALANCED("opus_balanced", "Balanced Opus 5.1", "OPUS 256k"),
-    LOW_BANDWIDTH("low_bandwidth", "Low-Latency Mobile", "HEVC / 96k")
+    LOW_BANDWIDTH("low_bandwidth", "Low-Latency Mobile", "HEVC / 96k"),
+    H264_720P_4MBPS("h264_720p_4mbps", "H.264 720p MP4", "H.264 4M"),
+    HEVC_720P_3MBPS("hevc_720p_3mbps", "HEVC 720p Compact", "HEVC 3M"),
+    H264_480P_2MBPS("h264_480p_2mbps", "H.264 480p Saver", "H.264 2M")
 }
 
 enum class CastProtocol(val label: String) {

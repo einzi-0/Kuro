@@ -63,7 +63,60 @@ data class KuroLocalPrefs(
     val displayName: String = "Kuro Viewer",
     val syncVaultEnabled: Boolean = false,
     val syncVaultPassphrase: String = "",
-    val syncVaultLastSyncedAtMs: Long = 0L
+    val syncVaultLastSyncedAtMs: Long = 0L,
+    // v1.0005 Workspace Folder & Storage
+    val workspaceTreeUri: String = "",
+    val workspaceDisplayName: String = "",
+    val autoOrganizeImportsToWorkspace: Boolean = true,
+    val autoBackupToWorkspace: Boolean = true,
+    // v1.0005 Transitions, Blur & Gestures
+    val pageTransitionStyle: String = "SLIDE_FADE", // SLIDE_FADE, FADE_ONLY, SNAPPY_SCALE, INSTANT
+    val blurEffectsEnabled: Boolean = true,
+    val swipeBetweenTabsEnabled: Boolean = true,
+    val swipeBetweenCategoriesEnabled: Boolean = true,
+    val reduceMotionEnabled: Boolean = false,
+    val showMiniPlayerProgressBar: Boolean = true,
+    val confirmDestructiveActions: Boolean = true,
+    // v1.0005 Player Gestures, PiP & Engine Controls
+    val doubleTapSeekSeconds: Int = 10,
+    val longPressSpeedMultiplier: Float = 2.0f,
+    val volumeGestureEnabled: Boolean = true,
+    val brightnessGestureEnabled: Boolean = true,
+    val horizontalSeekGestureEnabled: Boolean = true,
+    val pinchToZoomGestureEnabled: Boolean = true,
+    val swipeDownToMinimizeEnabled: Boolean = true,
+    val autoEnterPipOnLeave: Boolean = true,
+    val minimalPipMode: Boolean = true,
+    val controlsAutoHideSeconds: Int = 4,
+    val rememberPlaybackSpeed: Boolean = true,
+    val defaultPlaybackSpeed: Float = 1.0f,
+    val autoPlayNextEpisode: Boolean = true,
+    val resumeThresholdSeconds: Int = 10,
+    val markWatchedPercent: Int = 90,
+    val keepScreenOnInPlayer: Boolean = true,
+    val showRemainingTime: Boolean = false,
+    val showFilmstripPreviewOnScrub: Boolean = true,
+    val seekKeyframeAccurate: Boolean = true,
+    val pauseOnHeadsetUnplug: Boolean = true,
+    val audioFocusDucking: Boolean = true,
+    // v1.0005 Direct Torrent Server & Pre-Transcode
+    val torrentAutoStartServer: Boolean = true,
+    val torrentServerPort: Int = 0,
+    val torrentMaxPeers: Int = 50,
+    val torrentSequentialOnly: Boolean = true,
+    val preTranscodeBeforePlayDefault: Boolean = false,
+    val preTranscodeTargetProfile: TranscodeProfile = TranscodeProfile.H264_720P_4MBPS,
+    val preTranscodeSaveToWorkspace: Boolean = true,
+    // v1.0005 Notifications
+    val notifyUploadProgress: Boolean = true,
+    val notifyDownloadProgress: Boolean = true,
+    val notifyTranscodeProgress: Boolean = true,
+    val notifyTorrentServer: Boolean = true,
+    // v1.0005 Library & Cloud Indexer
+    val showContinueWatchingRow: Boolean = true,
+    val showSeriesEpisodeBadges: Boolean = true,
+    val autoEnrichAniListOnImport: Boolean = true,
+    val scanSubfoldersDepth: Int = 4
 )
 
 class KuroPreferences(private val context: Context) {
@@ -143,6 +196,55 @@ class KuroPreferences(private val context: Context) {
         val SYNC_VAULT_ENABLED = booleanPreferencesKey("sync_vault_enabled_v1")
         val SYNC_VAULT_PASSPHRASE_ENC = stringPreferencesKey("sync_vault_passphrase_enc_v1")
         val SYNC_VAULT_LAST_SYNCED = longPreferencesKey("sync_vault_last_synced_ms_v1")
+
+        // v1.0005 Workspace, Transitions, Blur, Gestures, Torrent, Pre-Transcode & Notifications
+        val WORKSPACE_TREE_URI = stringPreferencesKey("workspace_tree_uri_v5")
+        val WORKSPACE_DISPLAY_NAME = stringPreferencesKey("workspace_display_name_v5")
+        val AUTO_ORGANIZE_IMPORTS = booleanPreferencesKey("auto_organize_imports_v5")
+        val AUTO_BACKUP_WORKSPACE = booleanPreferencesKey("auto_backup_workspace_v5")
+        val PAGE_TRANSITION_STYLE = stringPreferencesKey("page_transition_style_v5")
+        val BLUR_EFFECTS_ENABLED = booleanPreferencesKey("blur_effects_enabled_v5")
+        val SWIPE_TABS_ENABLED = booleanPreferencesKey("swipe_tabs_enabled_v5")
+        val SWIPE_CATEGORIES_ENABLED = booleanPreferencesKey("swipe_categories_enabled_v5")
+        val REDUCE_MOTION_ENABLED = booleanPreferencesKey("reduce_motion_enabled_v5")
+        val MINI_PLAYER_PROGRESS_BAR = booleanPreferencesKey("mini_player_progress_bar_v5")
+        val CONFIRM_DESTRUCTIVE = booleanPreferencesKey("confirm_destructive_v5")
+        val DOUBLE_TAP_SEEK_SEC = intPreferencesKey("double_tap_seek_sec_v5")
+        val LONG_PRESS_SPEED = floatPreferencesKey("long_press_speed_v5")
+        val VOLUME_GESTURE = booleanPreferencesKey("volume_gesture_v5")
+        val BRIGHTNESS_GESTURE = booleanPreferencesKey("brightness_gesture_v5")
+        val HORIZ_SEEK_GESTURE = booleanPreferencesKey("horiz_seek_gesture_v5")
+        val PINCH_ZOOM_GESTURE = booleanPreferencesKey("pinch_zoom_gesture_v5")
+        val SWIPE_DOWN_MINIMIZE = booleanPreferencesKey("swipe_down_minimize_v5")
+        val AUTO_ENTER_PIP = booleanPreferencesKey("auto_enter_pip_v5")
+        val MINIMAL_PIP_MODE = booleanPreferencesKey("minimal_pip_mode_v5")
+        val CONTROLS_AUTO_HIDE_SEC = intPreferencesKey("controls_auto_hide_sec_v5")
+        val REMEMBER_SPEED = booleanPreferencesKey("remember_speed_v5")
+        val DEFAULT_SPEED = floatPreferencesKey("default_speed_v5")
+        val AUTO_PLAY_NEXT = booleanPreferencesKey("auto_play_next_v5")
+        val RESUME_THRESHOLD_SEC = intPreferencesKey("resume_threshold_sec_v5")
+        val MARK_WATCHED_PCT = intPreferencesKey("mark_watched_pct_v5")
+        val KEEP_SCREEN_ON = booleanPreferencesKey("keep_screen_on_v5")
+        val SHOW_REMAINING_TIME = booleanPreferencesKey("show_remaining_time_v5")
+        val SHOW_FILMSTRIP_SCRUB = booleanPreferencesKey("show_filmstrip_scrub_v5")
+        val SEEK_KEYFRAME_ACCURATE = booleanPreferencesKey("seek_keyframe_accurate_v5")
+        val PAUSE_HEADSET_UNPLUG = booleanPreferencesKey("pause_headset_unplug_v5")
+        val AUDIO_FOCUS_DUCKING = booleanPreferencesKey("audio_focus_ducking_v5")
+        val TORRENT_AUTO_SERVER = booleanPreferencesKey("torrent_auto_server_v5")
+        val TORRENT_SERVER_PORT = intPreferencesKey("torrent_server_port_v5")
+        val TORRENT_MAX_PEERS = intPreferencesKey("torrent_max_peers_v5")
+        val TORRENT_SEQUENTIAL = booleanPreferencesKey("torrent_sequential_v5")
+        val PRE_TRANSCODE_DEFAULT = booleanPreferencesKey("pre_transcode_default_v5")
+        val PRE_TRANSCODE_PROFILE = stringPreferencesKey("pre_transcode_profile_v5")
+        val PRE_TRANSCODE_SAVE_WS = booleanPreferencesKey("pre_transcode_save_ws_v5")
+        val NOTIFY_UPLOAD = booleanPreferencesKey("notify_upload_v5")
+        val NOTIFY_DOWNLOAD = booleanPreferencesKey("notify_download_v5")
+        val NOTIFY_TRANSCODE = booleanPreferencesKey("notify_transcode_v5")
+        val NOTIFY_TORRENT = booleanPreferencesKey("notify_torrent_v5")
+        val SHOW_CONTINUE_ROW = booleanPreferencesKey("show_continue_row_v5")
+        val SHOW_EPISODE_BADGES = booleanPreferencesKey("show_episode_badges_v5")
+        val AUTO_ENRICH_ANILIST = booleanPreferencesKey("auto_enrich_anilist_v5")
+        val SCAN_SUBFOLDERS_DEPTH = intPreferencesKey("scan_subfolders_depth_v5")
     }
 
     val prefsFlow: Flow<KuroLocalPrefs> = context.kuroDataStore.data.map { p ->
@@ -230,7 +332,55 @@ class KuroPreferences(private val context: Context) {
             displayName = displayName,
             syncVaultEnabled = p[Keys.SYNC_VAULT_ENABLED] ?: false,
             syncVaultPassphrase = KuroCrypto.decryptSecretString(p[Keys.SYNC_VAULT_PASSPHRASE_ENC].orEmpty()),
-            syncVaultLastSyncedAtMs = p[Keys.SYNC_VAULT_LAST_SYNCED] ?: 0L
+            syncVaultLastSyncedAtMs = p[Keys.SYNC_VAULT_LAST_SYNCED] ?: 0L,
+            workspaceTreeUri = p[Keys.WORKSPACE_TREE_URI].orEmpty(),
+            workspaceDisplayName = p[Keys.WORKSPACE_DISPLAY_NAME].orEmpty(),
+            autoOrganizeImportsToWorkspace = p[Keys.AUTO_ORGANIZE_IMPORTS] ?: true,
+            autoBackupToWorkspace = p[Keys.AUTO_BACKUP_WORKSPACE] ?: true,
+            pageTransitionStyle = p[Keys.PAGE_TRANSITION_STYLE] ?: "SLIDE_FADE",
+            blurEffectsEnabled = p[Keys.BLUR_EFFECTS_ENABLED] ?: true,
+            swipeBetweenTabsEnabled = p[Keys.SWIPE_TABS_ENABLED] ?: true,
+            swipeBetweenCategoriesEnabled = p[Keys.SWIPE_CATEGORIES_ENABLED] ?: true,
+            reduceMotionEnabled = p[Keys.REDUCE_MOTION_ENABLED] ?: false,
+            showMiniPlayerProgressBar = p[Keys.MINI_PLAYER_PROGRESS_BAR] ?: true,
+            confirmDestructiveActions = p[Keys.CONFIRM_DESTRUCTIVE] ?: true,
+            doubleTapSeekSeconds = (p[Keys.DOUBLE_TAP_SEEK_SEC] ?: 10).coerceIn(5, 60),
+            longPressSpeedMultiplier = (p[Keys.LONG_PRESS_SPEED] ?: 2.0f).coerceIn(1.25f, 3.0f),
+            volumeGestureEnabled = p[Keys.VOLUME_GESTURE] ?: true,
+            brightnessGestureEnabled = p[Keys.BRIGHTNESS_GESTURE] ?: true,
+            horizontalSeekGestureEnabled = p[Keys.HORIZ_SEEK_GESTURE] ?: true,
+            pinchToZoomGestureEnabled = p[Keys.PINCH_ZOOM_GESTURE] ?: true,
+            swipeDownToMinimizeEnabled = p[Keys.SWIPE_DOWN_MINIMIZE] ?: true,
+            autoEnterPipOnLeave = p[Keys.AUTO_ENTER_PIP] ?: true,
+            minimalPipMode = p[Keys.MINIMAL_PIP_MODE] ?: true,
+            controlsAutoHideSeconds = (p[Keys.CONTROLS_AUTO_HIDE_SEC] ?: 4).coerceIn(2, 12),
+            rememberPlaybackSpeed = p[Keys.REMEMBER_SPEED] ?: true,
+            defaultPlaybackSpeed = (p[Keys.DEFAULT_SPEED] ?: 1.0f).coerceIn(0.5f, 2.5f),
+            autoPlayNextEpisode = p[Keys.AUTO_PLAY_NEXT] ?: true,
+            resumeThresholdSeconds = (p[Keys.RESUME_THRESHOLD_SEC] ?: 10).coerceIn(0, 60),
+            markWatchedPercent = (p[Keys.MARK_WATCHED_PCT] ?: 90).coerceIn(75, 98),
+            keepScreenOnInPlayer = p[Keys.KEEP_SCREEN_ON] ?: true,
+            showRemainingTime = p[Keys.SHOW_REMAINING_TIME] ?: false,
+            showFilmstripPreviewOnScrub = p[Keys.SHOW_FILMSTRIP_SCRUB] ?: true,
+            seekKeyframeAccurate = p[Keys.SEEK_KEYFRAME_ACCURATE] ?: true,
+            pauseOnHeadsetUnplug = p[Keys.PAUSE_HEADSET_UNPLUG] ?: true,
+            audioFocusDucking = p[Keys.AUDIO_FOCUS_DUCKING] ?: true,
+            torrentAutoStartServer = p[Keys.TORRENT_AUTO_SERVER] ?: true,
+            torrentServerPort = (p[Keys.TORRENT_SERVER_PORT] ?: 0).coerceIn(0, 65535),
+            torrentMaxPeers = (p[Keys.TORRENT_MAX_PEERS] ?: 50).coerceIn(10, 200),
+            torrentSequentialOnly = p[Keys.TORRENT_SEQUENTIAL] ?: true,
+            preTranscodeBeforePlayDefault = p[Keys.PRE_TRANSCODE_DEFAULT] ?: false,
+            preTranscodeTargetProfile = TranscodeProfile.entries.firstOrNull { it.name == p[Keys.PRE_TRANSCODE_PROFILE] }
+                ?: TranscodeProfile.H264_720P_4MBPS,
+            preTranscodeSaveToWorkspace = p[Keys.PRE_TRANSCODE_SAVE_WS] ?: true,
+            notifyUploadProgress = p[Keys.NOTIFY_UPLOAD] ?: true,
+            notifyDownloadProgress = p[Keys.NOTIFY_DOWNLOAD] ?: true,
+            notifyTranscodeProgress = p[Keys.NOTIFY_TRANSCODE] ?: true,
+            notifyTorrentServer = p[Keys.NOTIFY_TORRENT] ?: true,
+            showContinueWatchingRow = p[Keys.SHOW_CONTINUE_ROW] ?: true,
+            showSeriesEpisodeBadges = p[Keys.SHOW_EPISODE_BADGES] ?: true,
+            autoEnrichAniListOnImport = p[Keys.AUTO_ENRICH_ANILIST] ?: true,
+            scanSubfoldersDepth = (p[Keys.SCAN_SUBFOLDERS_DEPTH] ?: 4).coerceIn(1, 8)
         )
     }
 
@@ -448,6 +598,117 @@ class KuroPreferences(private val context: Context) {
     suspend fun updateSyncVaultLastSynced(timestampMs: Long) {
         context.kuroDataStore.edit {
             it[Keys.SYNC_VAULT_LAST_SYNCED] = timestampMs.coerceAtLeast(0L)
+        }
+    }
+
+    // ─── v1.0005 EXTENDED SETTINGS SETTERS ───
+
+    suspend fun saveWorkspaceFolder(treeUri: String, displayName: String) {
+        context.kuroDataStore.edit {
+            it[Keys.WORKSPACE_TREE_URI] = treeUri.trim()
+            it[Keys.WORKSPACE_DISPLAY_NAME] = displayName.trim().take(80)
+        }
+    }
+
+    suspend fun setBooleanSetting(keyName: String, value: Boolean) {
+        context.kuroDataStore.edit { p ->
+            when (keyName) {
+                "auto_organize_imports" -> p[Keys.AUTO_ORGANIZE_IMPORTS] = value
+                "auto_backup_workspace" -> p[Keys.AUTO_BACKUP_WORKSPACE] = value
+                "blur_effects" -> p[Keys.BLUR_EFFECTS_ENABLED] = value
+                "swipe_tabs" -> p[Keys.SWIPE_TABS_ENABLED] = value
+                "swipe_categories" -> p[Keys.SWIPE_CATEGORIES_ENABLED] = value
+                "reduce_motion" -> p[Keys.REDUCE_MOTION_ENABLED] = value
+                "mini_player_progress" -> p[Keys.MINI_PLAYER_PROGRESS_BAR] = value
+                "confirm_destructive" -> p[Keys.CONFIRM_DESTRUCTIVE] = value
+                "volume_gesture" -> p[Keys.VOLUME_GESTURE] = value
+                "brightness_gesture" -> p[Keys.BRIGHTNESS_GESTURE] = value
+                "horiz_seek_gesture" -> p[Keys.HORIZ_SEEK_GESTURE] = value
+                "pinch_zoom_gesture" -> p[Keys.PINCH_ZOOM_GESTURE] = value
+                "swipe_down_minimize" -> p[Keys.SWIPE_DOWN_MINIMIZE] = value
+                "auto_enter_pip" -> p[Keys.AUTO_ENTER_PIP] = value
+                "minimal_pip_mode" -> p[Keys.MINIMAL_PIP_MODE] = value
+                "remember_speed" -> p[Keys.REMEMBER_SPEED] = value
+                "auto_play_next" -> p[Keys.AUTO_PLAY_NEXT] = value
+                "keep_screen_on" -> p[Keys.KEEP_SCREEN_ON] = value
+                "show_remaining_time" -> p[Keys.SHOW_REMAINING_TIME] = value
+                "show_filmstrip_scrub" -> p[Keys.SHOW_FILMSTRIP_SCRUB] = value
+                "seek_keyframe_accurate" -> p[Keys.SEEK_KEYFRAME_ACCURATE] = value
+                "pause_headset_unplug" -> p[Keys.PAUSE_HEADSET_UNPLUG] = value
+                "audio_focus_ducking" -> p[Keys.AUDIO_FOCUS_DUCKING] = value
+                "torrent_auto_server" -> p[Keys.TORRENT_AUTO_SERVER] = value
+                "torrent_sequential" -> p[Keys.TORRENT_SEQUENTIAL] = value
+                "pre_transcode_default" -> p[Keys.PRE_TRANSCODE_DEFAULT] = value
+                "pre_transcode_save_ws" -> p[Keys.PRE_TRANSCODE_SAVE_WS] = value
+                "notify_upload" -> p[Keys.NOTIFY_UPLOAD] = value
+                "notify_download" -> p[Keys.NOTIFY_DOWNLOAD] = value
+                "notify_transcode" -> p[Keys.NOTIFY_TRANSCODE] = value
+                "notify_torrent" -> p[Keys.NOTIFY_TORRENT] = value
+                "show_continue_row" -> p[Keys.SHOW_CONTINUE_ROW] = value
+                "show_episode_badges" -> p[Keys.SHOW_EPISODE_BADGES] = value
+                "auto_enrich_anilist" -> p[Keys.AUTO_ENRICH_ANILIST] = value
+            }
+        }
+    }
+
+    suspend fun setIntSetting(keyName: String, value: Int) {
+        context.kuroDataStore.edit { p ->
+            when (keyName) {
+                "double_tap_seek" -> p[Keys.DOUBLE_TAP_SEEK_SEC] = value.coerceIn(5, 60)
+                "controls_auto_hide" -> p[Keys.CONTROLS_AUTO_HIDE_SEC] = value.coerceIn(2, 12)
+                "resume_threshold" -> p[Keys.RESUME_THRESHOLD_SEC] = value.coerceIn(0, 60)
+                "mark_watched_pct" -> p[Keys.MARK_WATCHED_PCT] = value.coerceIn(75, 98)
+                "torrent_server_port" -> p[Keys.TORRENT_SERVER_PORT] = value.coerceIn(0, 65535)
+                "torrent_max_peers" -> p[Keys.TORRENT_MAX_PEERS] = value.coerceIn(10, 200)
+                "scan_subfolders_depth" -> p[Keys.SCAN_SUBFOLDERS_DEPTH] = value.coerceIn(1, 8)
+            }
+        }
+    }
+
+    suspend fun setFloatSetting(keyName: String, value: Float) {
+        context.kuroDataStore.edit { p ->
+            when (keyName) {
+                "long_press_speed" -> p[Keys.LONG_PRESS_SPEED] = value.coerceIn(1.25f, 3.0f)
+                "default_speed" -> p[Keys.DEFAULT_SPEED] = value.coerceIn(0.5f, 2.5f)
+            }
+        }
+    }
+
+    suspend fun setPageTransitionStyle(style: String) {
+        context.kuroDataStore.edit { it[Keys.PAGE_TRANSITION_STYLE] = style }
+    }
+
+    suspend fun setPreTranscodeTargetProfile(profile: TranscodeProfile) {
+        context.kuroDataStore.edit { it[Keys.PRE_TRANSCODE_PROFILE] = profile.name }
+    }
+
+    suspend fun resetStudioPreferencesToDefaults() {
+        context.kuroDataStore.edit { p ->
+            p.remove(Keys.THEME)
+            p.remove(Keys.PAGE_TRANSITION_STYLE)
+            p.remove(Keys.BLUR_EFFECTS_ENABLED)
+            p.remove(Keys.SWIPE_TABS_ENABLED)
+            p.remove(Keys.SWIPE_CATEGORIES_ENABLED)
+            p.remove(Keys.REDUCE_MOTION_ENABLED)
+            p.remove(Keys.DOUBLE_TAP_SEEK_SEC)
+            p.remove(Keys.LONG_PRESS_SPEED)
+            p.remove(Keys.VOLUME_GESTURE)
+            p.remove(Keys.BRIGHTNESS_GESTURE)
+            p.remove(Keys.HORIZ_SEEK_GESTURE)
+            p.remove(Keys.PINCH_ZOOM_GESTURE)
+            p.remove(Keys.SWIPE_DOWN_MINIMIZE)
+            p.remove(Keys.MINIMAL_PIP_MODE)
+            p.remove(Keys.CONTROLS_AUTO_HIDE_SEC)
+            p.remove(Keys.DEFAULT_SPEED)
+            p.remove(Keys.AUTO_PLAY_NEXT)
+            p.remove(Keys.MARK_WATCHED_PCT)
+            p.remove(Keys.TORRENT_AUTO_SERVER)
+            p.remove(Keys.TORRENT_MAX_PEERS)
+            p.remove(Keys.PRE_TRANSCODE_DEFAULT)
+            p.remove(Keys.NOTIFY_UPLOAD)
+            p.remove(Keys.NOTIFY_DOWNLOAD)
+            p.remove(Keys.NOTIFY_TRANSCODE)
+            p.remove(Keys.NOTIFY_TORRENT)
         }
     }
 

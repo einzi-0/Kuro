@@ -1,5 +1,7 @@
 package com.example.ui.screens
 
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.fadeIn
@@ -12,7 +14,6 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -31,12 +32,15 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.AutoFixHigh
-import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.CleaningServices
 import androidx.compose.material.icons.rounded.CloudDone
 import androidx.compose.material.icons.rounded.CloudSync
+import androidx.compose.material.icons.rounded.CreateNewFolder
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.FolderOpen
+import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.RestartAlt
 import androidx.compose.material.icons.rounded.Star
 import androidx.compose.material.icons.rounded.StarOutline
 import androidx.compose.material3.Button
@@ -62,31 +66,30 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.data.model.AssOverrideMode
-import com.example.data.model.AudioEqPreset
-import com.example.data.model.KuroThemePreset
 import com.example.data.model.StorageProfile
 import com.example.data.model.SubtitleFontOption
-import com.example.data.model.VideoAspectMode
-import com.example.data.model.VideoLutPreset
 import com.example.ui.components.CloudBucketBrowserSheet
 import com.example.ui.components.ColorSwatchRow
 import com.example.ui.components.KuroBadge
+import com.example.ui.components.KuroConfirmDialog
 import com.example.ui.components.KuroEmptyState
 import com.example.ui.components.KuroLottieVisual
 import com.example.ui.components.KuroSurfaceCard
 import com.example.ui.components.StorageProfileEditorSheet
 import com.example.ui.components.SubtitleLivePreviewBox
 import com.example.ui.components.kuroBounceClick
+import com.example.ui.components.kuroHorizontalSwipeStepper
 import com.example.ui.theme.KuroMotion
 import com.example.ui.theme.LocalBottomChromePadding
 import com.example.viewmodel.KuroViewModel
 
 private enum class StudioTab(val label: String) {
-    STORAGE("Cloud Storage"),
-    PLAYBACK("Playback"),
+    PLAYBACK("Playback & Audio"),
+    GESTURES("Gestures & PiP"),
     SUBTITLES("Subtitles"),
-    APPEARANCE("Themes & 120Hz"),
-    ABOUT("About")
+    DISPLAY("Display & Motion"),
+    TORRENT("Torrent & Transcode"),
+    CLOUD_WORKSPACE("Cloud & Workspace")
 }
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -101,14 +104,51 @@ fun SettingsScreen(
     val bucketObjects by viewModel.bucketObjects.collectAsStateWithLifecycle()
     val bucketPrefix by viewModel.bucketCurrentPrefix.collectAsStateWithLifecycle()
     val isScanningCloud by viewModel.isScanningCloudUpdates.collectAsStateWithLifecycle()
+    val workspaceSummary by viewModel.workspaceSummary.collectAsStateWithLifecycle()
+    val isReindexingWorkspace by viewModel.isReindexingWorkspace.collectAsStateWithLifecycle()
+    val torrentState by viewModel.torrentServerState.collectAsStateWithLifecycle()
+    val preTranscodeState by viewModel.preTranscodeState.collectAsStateWithLifecycle()
 
-    var activeTab by remember { mutableStateOf(StudioTab.STORAGE) }
+    var activeTab by remember { mutableStateOf(StudioTab.PLAYBACK) }
     var editingProfile by remember { mutableStateOf<StorageProfile?>(null) }
     var showCreateProfileSheet by remember { mutableStateOf(false) }
     var browsingProfile by remember { mutableStateOf<StorageProfile?>(null) }
 
+    var pendingConfirmTitle by remember { mutableStateOf("") }
+    var pendingConfirmMessage by remember { mutableStateOf("") }
+    var pendingConfirmLabel by remember { mutableStateOf("Confirm") }
+    var pendingConfirmDestructive by remember { mutableStateOf(true) }
+    var pendingConfirmAction by remember { mutableStateOf<(() -> Unit)?>(null) }
+
+    val workspaceFolderLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocumentTree()
+    ) { treeUri ->
+        if (treeUri != null) {
+            viewModel.configureWorkspaceFolder(treeUri)
+        }
+    }
+
+    fun requestConfirmOrRun(
+        title: String,
+        message: String,
+        confirmLabel: String,
+        destructive: Boolean = true,
+        action: () -> Unit
+    ) {
+        if (prefs.confirmDestructiveActions) {
+            pendingConfirmTitle = title
+            pendingConfirmMessage = message
+            pendingConfirmLabel = confirmLabel
+            pendingConfirmDestructive = destructive
+            pendingConfirmAction = action
+        } else {
+            action()
+        }
+    }
+
     val measuredChrome = LocalBottomChromePadding.current
     val bottomPadding = (if (measuredChrome > 0.dp) measuredChrome else 104.dp) + 32.dp
+    val tabs = StudioTab.entries
 
     Column(
         modifier = Modifier
@@ -116,14 +156,29 @@ fun SettingsScreen(
             .statusBarsPadding()
             .testTag("settings_screen_root")
     ) {
-        Text(
-            text = "Kuro Studio",
-            style = MaterialTheme.typography.headlineMedium,
-            fontWeight = FontWeight.Bold,
-            modifier = Modifier.padding(horizontal = 20.dp, vertical = 12.dp)
-        )
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 20.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Column {
+                Text(
+                    text = "Kuro Studio",
+                    style = MaterialTheme.typography.headlineMedium,
+                    fontWeight = FontWeight.Bold
+                )
+                Text(
+                    text = "v1.0005 • Swipe left/right across 6 studio panels",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = scheme.onSurfaceVariant
+                )
+            }
+            KuroBadge(text = "70+ OPS")
+        }
 
-        // Quiet Borderless Tonal Pill Strip
+        // Fast Horizontal Pill Strip
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -131,7 +186,7 @@ fun SettingsScreen(
                 .padding(horizontal = 20.dp, vertical = 4.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            StudioTab.entries.forEach { tab ->
+            tabs.forEach { tab ->
                 val selected = activeTab == tab
                 val bg by animateColorAsState(
                     targetValue = if (selected) scheme.primary else scheme.surfaceContainerLow,
@@ -165,255 +220,89 @@ fun SettingsScreen(
             targetState = activeTab,
             transitionSpec = {
                 val dir = if (targetState.ordinal >= initialState.ordinal) 1 else -1
-                (fadeIn(KuroMotion.standardTween()) +
-                    slideInHorizontally(KuroMotion.spatialSpring()) { dir * it / 10 }) togetherWith
-                    (fadeOut(KuroMotion.fastTween()) +
-                        slideOutHorizontally(KuroMotion.spatialSpring()) { -dir * it / 10 })
+                if (prefs.reduceMotionEnabled || prefs.pageTransitionStyle == "INSTANT") {
+                    fadeIn(KuroMotion.fastTween()) togetherWith fadeOut(KuroMotion.fastTween())
+                } else if (prefs.pageTransitionStyle == "FADE_ONLY") {
+                    fadeIn(KuroMotion.standardTween()) togetherWith fadeOut(KuroMotion.fastTween())
+                } else {
+                    (fadeIn(KuroMotion.fastTween()) +
+                        slideInHorizontally(KuroMotion.snappySpring()) { dir * it / 12 }) togetherWith
+                        (fadeOut(KuroMotion.fastTween()) +
+                            slideOutHorizontally(KuroMotion.snappySpring()) { -dir * it / 12 })
+                }
             },
             label = "studio_tab_transition",
-            modifier = Modifier.weight(1f)
+            modifier = Modifier
+                .weight(1f)
+                .kuroHorizontalSwipeStepper(
+                    enabled = prefs.swipeBetweenCategoriesEnabled,
+                    onSwipeNext = {
+                        val nextIdx = (activeTab.ordinal + 1).coerceAtMost(tabs.lastIndex)
+                        activeTab = tabs[nextIdx]
+                    },
+                    onSwipePrev = {
+                        val prevIdx = (activeTab.ordinal - 1).coerceAtLeast(0)
+                        activeTab = tabs[prevIdx]
+                    }
+                )
         ) { tab ->
             LazyColumn(
                 modifier = Modifier.fillMaxSize(),
                 contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 12.dp, bottom = bottomPadding),
-                verticalArrangement = Arrangement.spacedBy(14.dp)
+                verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
                 when (tab) {
-                    StudioTab.STORAGE -> {
-                        item(key = "storage_header") {
-                            KuroSurfaceCard(modifier = Modifier.fillMaxWidth()) {
-                                Text("Universal Cloud Sources", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-                                Spacer(Modifier.height(4.dp))
-                                Text(
-                                    "Cloudflare R2, AWS S3, DigitalOcean Spaces, Backblaze B2, Wasabi, MinIO & Workers — keys encrypted in Android Keystore.",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = scheme.onSurfaceVariant
-                                )
-                                Spacer(Modifier.height(12.dp))
-                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                                    Button(
-                                        onClick = {
-                                            editingProfile = null
-                                            showCreateProfileSheet = true
-                                        },
-                                        modifier = Modifier
-                                            .weight(1.2f)
-                                            .testTag("add_storage_profile_button")
-                                    ) {
-                                        Icon(Icons.Rounded.Add, null, modifier = Modifier.size(18.dp))
-                                        Spacer(Modifier.width(6.dp))
-                                        Text("Add Source")
-                                    }
-                                    OutlinedButton(
-                                        enabled = !isScanningCloud && storageProfiles.isNotEmpty(),
-                                        onClick = { viewModel.scanCloudBucketsNow() },
-                                        modifier = Modifier
-                                            .weight(1f)
-                                            .testTag("settings_scan_buckets_button")
-                                    ) {
-                                        Icon(Icons.Rounded.CloudSync, null, modifier = Modifier.size(18.dp))
-                                        Spacer(Modifier.width(6.dp))
-                                        Text(if (isScanningCloud) "Scanning…" else "Scan Now")
-                                    }
-                                }
-                            }
-                        }
-
-                        item(key = "auto_index_switch") {
-                            SettingsSwitchCard(
-                                title = "Background Cloud Auto-Indexer",
-                                subtitle = "Scan S3 / R2 buckets every 6h for new episodes in Library Updates",
-                                checked = prefs.autoIndexCloudEnabled,
-                                onCheckedChange = { viewModel.setAutoIndexCloudEnabled(it) }
-                            )
-                        }
-
-                        if (storageProfiles.isEmpty()) {
-                            item(key = "storage_empty") {
-                                KuroSurfaceCard(modifier = Modifier.fillMaxWidth(), contentPadding = PaddingValues(8.dp)) {
-                                    KuroEmptyState(
-                                        title = "No Cloud Buckets Linked",
-                                        body = "Add Cloudflare R2, AWS S3, Spaces, B2, Wasabi, or MinIO to stream & auto-index directly in-app.",
-                                        lottie = KuroLottieVisual.EMPTY_STATE
-                                    )
-                                }
-                            }
-                        } else {
-                            items(storageProfiles, key = { "sp_${it.id}" }) { profile ->
-                                StorageProfileCard(
-                                    profile = profile,
-                                    onSetDefault = { viewModel.setDefaultStorageProfile(profile.id) },
-                                    onTest = { viewModel.testStorageProfile(profile) },
-                                    onBrowse = {
-                                        browsingProfile = profile
-                                        viewModel.browseBucket(profile, "")
-                                    },
-                                    onEdit = {
-                                        editingProfile = profile
-                                        showCreateProfileSheet = true
-                                    },
-                                    onDelete = { viewModel.deleteStorageProfile(profile.id) }
-                                )
-                            }
-                        }
-
-                        item(key = "relay_card") {
-                            var vpsUrl by remember(prefs.serverConfig.vpsBaseUrl) { mutableStateOf(prefs.serverConfig.vpsBaseUrl) }
-                            var p2pUrl by remember(prefs.serverConfig.p2pBridgeUrl) { mutableStateOf(prefs.serverConfig.p2pBridgeUrl) }
-                            KuroSurfaceCard(modifier = Modifier.fillMaxWidth()) {
-                                Text("Optional VPS & P2P Relay", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
-                                Spacer(Modifier.height(8.dp))
-                                OutlinedTextField(
-                                    value = vpsUrl,
-                                    onValueChange = { vpsUrl = it },
-                                    label = { Text("VPS Transcode Base URL") },
-                                    singleLine = true,
-                                    shape = RoundedCornerShape(14.dp),
-                                    modifier = Modifier.fillMaxWidth()
-                                )
-                                Spacer(Modifier.height(8.dp))
-                                OutlinedTextField(
-                                    value = p2pUrl,
-                                    onValueChange = { p2pUrl = it },
-                                    label = { Text("P2P / Magnet Stream Bridge URL") },
-                                    singleLine = true,
-                                    shape = RoundedCornerShape(14.dp),
-                                    modifier = Modifier.fillMaxWidth()
-                                )
-                                Spacer(Modifier.height(10.dp))
-                                OutlinedButton(
-                                    onClick = {
-                                        viewModel.saveServerConfig(
-                                            prefs.serverConfig.copy(vpsBaseUrl = vpsUrl, p2pBridgeUrl = p2pUrl)
-                                        )
-                                    },
-                                    modifier = Modifier.fillMaxWidth()
-                                ) { Text("Save Relay URLs") }
-                            }
-                        }
+                    StudioTab.PLAYBACK -> {
+                        playbackAndAudioTabItems(prefs = prefs, viewModel = viewModel)
                     }
 
-                    StudioTab.PLAYBACK -> {
-                        item(key = "playback_switches") {
-                            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                                SettingsSwitchCard(
-                                    title = "Auto-Rotate Video Player",
-                                    subtitle = "Portrait across app → Landscape on video open → Portrait on close",
-                                    checked = prefs.autoRotateVideo,
-                                    onCheckedChange = { viewModel.setAutoRotateVideo(it) }
-                                )
-                                SettingsSwitchCard(
-                                    title = "Auto-Skip OP / ED / Recap",
-                                    subtitle = "Uses native MKV chapters & AniSkip v2 with a 3s cancelable pill",
-                                    checked = prefs.autoSkipOpEdEnabled,
-                                    onCheckedChange = { viewModel.setAutoSkipOpEdEnabled(it) }
-                                )
-                                SettingsSwitchCard(
-                                    title = "Vault Downloads on Wi-Fi Only",
-                                    subtitle = "Restricts background KRV2 AES-GCM offline caching to unmetered Wi-Fi",
-                                    checked = prefs.vaultWifiOnly,
-                                    onCheckedChange = { viewModel.setVaultWifiOnly(it) }
-                                )
-                                SettingsSwitchCard(
-                                    title = "Hardware Video Decoding",
-                                    subtitle = "Zero-drop GPU playback for 4K / 10-bit HEVC",
-                                    checked = prefs.hardwareAcceleration,
-                                    onCheckedChange = { viewModel.setHardwareAcceleration(it) }
-                                )
-                                SettingsSwitchCard(
-                                    title = "Low-End Device Optimizer",
-                                    subtitle = "Leaner buffers, pauses decorative Lottie/glow animations",
-                                    checked = prefs.lowEndMode,
-                                    onCheckedChange = { viewModel.setLowEndMode(it) }
-                                )
-                                SettingsSwitchCard(
-                                    title = "Tactile Haptic Feedback",
-                                    subtitle = "Micro-haptics on seeks, hold-2x & swipe gestures",
-                                    checked = prefs.hapticsEnabled,
-                                    onCheckedChange = { viewModel.setHapticsEnabled(it) }
-                                )
-                            }
-                        }
-
-                        item(key = "playback_lut_aspect") {
-                            KuroSurfaceCard(modifier = Modifier.fillMaxWidth()) {
-                                Text("Default Cinematic Video LUT", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
-                                Spacer(Modifier.height(8.dp))
-                                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                    VideoLutPreset.entries.forEach { lut ->
-                                        FilterChip(
-                                            selected = prefs.videoLutPreset == lut,
-                                            onClick = { viewModel.setVideoLutPreset(lut) },
-                                            label = { Text(lut.label) }
-                                        )
-                                    }
-                                }
-                                Spacer(Modifier.height(14.dp))
-                                Text("Default Aspect & Cropping", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
-                                Spacer(Modifier.height(8.dp))
-                                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                    VideoAspectMode.entries.forEach { mode ->
-                                        FilterChip(
-                                            selected = prefs.defaultAspectMode == mode,
-                                            onClick = { viewModel.setAspectMode(mode) },
-                                            label = { Text(mode.label) }
-                                        )
-                                    }
-                                }
-                                Spacer(Modifier.height(12.dp))
-                                Text(
-                                    "Manual Intro Skip Duration: +${prefs.introSkipSeconds}s",
-                                    style = MaterialTheme.typography.labelLarge.copy(fontFeatureSettings = "tnum")
-                                )
-                                Slider(
-                                    value = prefs.introSkipSeconds.toFloat(),
-                                    onValueChange = { viewModel.setIntroSkipSeconds(it.toInt()) },
-                                    valueRange = 30f..150f
-                                )
-                            }
-                        }
-
-                        item(key = "playback_audio_eq") {
-                            KuroSurfaceCard(modifier = Modifier.fillMaxWidth()) {
-                                Text("Audio Equalizer & Night Boost", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
-                                Spacer(Modifier.height(8.dp))
-                                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                    AudioEqPreset.entries.forEach { preset ->
-                                        FilterChip(
-                                            selected = prefs.audioEqPreset == preset,
-                                            onClick = { viewModel.setAudioEqPreset(preset) },
-                                            label = { Text(preset.label) }
-                                        )
-                                    }
-                                }
-                                Spacer(Modifier.height(10.dp))
-                                Text(
-                                    "Night Volume Boost: ${prefs.nightVolumeBoostPercent}%",
-                                    style = MaterialTheme.typography.labelLarge.copy(fontFeatureSettings = "tnum")
-                                )
-                                Slider(
-                                    value = prefs.nightVolumeBoostPercent.toFloat(),
-                                    onValueChange = { viewModel.setVolumeBoostPercent(it.toInt()) },
-                                    valueRange = 100f..200f
-                                )
-                            }
-                        }
+                    StudioTab.GESTURES -> {
+                        gesturesAndPipTabItems(prefs = prefs, viewModel = viewModel)
                     }
 
                     StudioTab.SUBTITLES -> {
                         val style = prefs.subtitleStyle
+                        val danmaku = prefs.danmakuConfig
                         item(key = "sub_preview") {
                             SubtitleLivePreviewBox(styleConfig = style)
                         }
                         item(key = "sub_danmaku") {
-                            SettingsSwitchCard(
-                                title = "Danmaku Timed Bullet Comments",
-                                subtitle = "120fps scrolling live comments overlay inside Theater & Watch Parties",
-                                checked = prefs.danmakuConfig.enabled,
-                                onCheckedChange = {
-                                    viewModel.saveDanmakuConfig(prefs.danmakuConfig.copy(enabled = it))
+                            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                SettingsSwitchCard(
+                                    title = "Danmaku Timed Bullet Comments",
+                                    subtitle = "120fps scrolling live comments overlay inside Theater & Watch Parties",
+                                    checked = danmaku.enabled,
+                                    onCheckedChange = {
+                                        viewModel.saveDanmakuConfig(danmaku.copy(enabled = it))
+                                    }
+                                )
+                                if (danmaku.enabled) {
+                                    KuroSurfaceCard(modifier = Modifier.fillMaxWidth()) {
+                                        SettingsSliderItem(
+                                            label = "Danmaku Opacity",
+                                            valueText = "${(danmaku.opacity * 100).toInt()}%",
+                                            value = danmaku.opacity,
+                                            valueRange = 0.25f..1.0f,
+                                            onValueChange = { viewModel.saveDanmakuConfig(danmaku.copy(opacity = it)) }
+                                        )
+                                        SettingsSliderItem(
+                                            label = "Danmaku Scroll Speed",
+                                            valueText = String.format("%.1fx", danmaku.speedMultiplier),
+                                            value = danmaku.speedMultiplier,
+                                            valueRange = 0.5f..2.0f,
+                                            onValueChange = { viewModel.saveDanmakuConfig(danmaku.copy(speedMultiplier = it)) }
+                                        )
+                                        SettingsSliderItem(
+                                            label = "Danmaku Max Lanes",
+                                            valueText = "${danmaku.maxLanes} lanes",
+                                            value = danmaku.maxLanes.toFloat(),
+                                            valueRange = 2f..10f,
+                                            steps = 7,
+                                            onValueChange = { viewModel.saveDanmakuConfig(danmaku.copy(maxLanes = it.toInt())) }
+                                        )
+                                    }
                                 }
-                            )
+                            }
                         }
                         item(key = "sub_ass_mode") {
                             KuroSurfaceCard(modifier = Modifier.fillMaxWidth()) {
@@ -493,6 +382,14 @@ fun SettingsScreen(
                                     Text("Bold Subtitles", style = MaterialTheme.typography.labelLarge)
                                     Switch(checked = style.boldText, onCheckedChange = { viewModel.updateSubtitleStyle(style.copy(boldText = it)) })
                                 }
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Text("Dual Subtitle Layer Default", style = MaterialTheme.typography.labelLarge)
+                                    Switch(checked = style.dualSubtitleEnabled, onCheckedChange = { viewModel.updateSubtitleStyle(style.copy(dualSubtitleEnabled = it)) })
+                                }
 
                                 Spacer(Modifier.height(10.dp))
                                 ColorSwatchRow(
@@ -510,80 +407,356 @@ fun SettingsScreen(
                         }
                     }
 
-                    StudioTab.APPEARANCE -> {
-                        item(key = "appearance_switches") {
-                            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                                SettingsSwitchCard(
-                                    title = "Native 120Hz / High Refresh Rate",
-                                    subtitle = "Unlocks maximum display refresh rate (90/120/144Hz) for fluid motion",
-                                    checked = prefs.highRefreshRateEnabled,
-                                    onCheckedChange = { viewModel.setHighRefreshRateEnabled(it) }
-                                )
-                                SettingsSwitchCard(
-                                    title = "Audio-Reactive Mint Glow",
-                                    subtitle = "GPU draw-phase ambient glow reacting smoothly to playback rhythm",
-                                    checked = prefs.audioReactiveGlow,
-                                    onCheckedChange = { viewModel.setAudioReactiveGlow(it) }
-                                )
-                            }
-                        }
+                    StudioTab.DISPLAY -> {
+                        displayAndMotionTabItems(prefs = prefs, viewModel = viewModel)
+                    }
 
-                        item(key = "presets_heading") {
-                            Text(
-                                "Theme Presets (OLED & Non-OLED LCD)",
-                                style = MaterialTheme.typography.titleMedium,
-                                fontWeight = FontWeight.Bold
+                    StudioTab.TORRENT -> {
+                        torrentAndTranscodeTabItems(
+                            prefs = prefs,
+                            torrentState = torrentState,
+                            preTranscodeState = preTranscodeState,
+                            viewModel = viewModel,
+                            onRequestStopTorrent = {
+                                requestConfirmOrRun(
+                                    title = "Stop Torrent Server?",
+                                    message = "Shut down the local HTTP/206 torrent server on port ${torrentState.port}?",
+                                    confirmLabel = "Stop Server"
+                                ) { viewModel.stopTorrentServer() }
+                            },
+                            onRequestCancelTranscode = {
+                                requestConfirmOrRun(
+                                    title = "Cancel Pre-Transcoding?",
+                                    message = "Abort hardware Media3 transcoding for '${preTranscodeState.title}'?",
+                                    confirmLabel = "Cancel Job"
+                                ) { viewModel.cancelPreTranscode() }
+                            }
+                        )
+                    }
+
+                    StudioTab.CLOUD_WORKSPACE -> {
+                        item(key = "cw_workspace_heading") {
+                            SettingsSectionHeading(
+                                title = "Kuro Workspace Folder",
+                                subtitle = "Organizes library/{series}/{episode}, downloads/, transcodes/ & backups/ without ever storing secrets unencrypted"
                             )
                         }
-
-                        items(KuroThemePreset.entries, key = { "preset_${it.name}" }) { preset ->
-                            val selected = prefs.themePreset == preset
-                            Surface(
-                                shape = RoundedCornerShape(18.dp),
-                                color = if (selected) scheme.primaryContainer else scheme.surfaceContainerLow,
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .kuroBounceClick(pressedScale = 0.98f) { viewModel.setThemePreset(preset) }
-                                    .testTag("theme_preset_${preset.name.lowercase()}")
-                            ) {
+                        item(key = "cw_workspace_card") {
+                            val hasWorkspace = workspaceSummary.treeUriString.isNotBlank()
+                            KuroSurfaceCard(modifier = Modifier.fillMaxWidth()) {
                                 Row(
-                                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
+                                    modifier = Modifier.fillMaxWidth(),
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.SpaceBetween
                                 ) {
                                     Column(modifier = Modifier.weight(1f)) {
                                         Text(
-                                            preset.label,
+                                            if (hasWorkspace) workspaceSummary.displayName.ifBlank { "Workspace Active" } else "No Workspace Folder Set",
                                             style = MaterialTheme.typography.titleSmall,
-                                            color = if (selected) scheme.onPrimaryContainer else scheme.onSurface,
                                             fontWeight = FontWeight.Bold
                                         )
                                         Text(
-                                            preset.subtitle,
+                                            if (hasWorkspace) {
+                                                "${workspaceSummary.librarySeriesCount} series • ${workspaceSummary.totalMediaFiles} media files • ${workspaceSummary.backupCount} backups"
+                                            } else {
+                                                "Tap Choose Folder to let Kuro save & reindex media cleanly in one directory"
+                                            },
                                             style = MaterialTheme.typography.bodySmall,
                                             color = scheme.onSurfaceVariant
                                         )
                                     }
-                                    if (selected) {
-                                        Icon(Icons.Rounded.CheckCircle, contentDescription = "Selected", tint = scheme.primary)
+                                    if (hasWorkspace) {
+                                        KuroBadge(text = "SAF")
+                                    }
+                                }
+                                Spacer(Modifier.height(10.dp))
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                                    Button(
+                                        onClick = { workspaceFolderLauncher.launch(null) },
+                                        modifier = Modifier
+                                            .weight(1.1f)
+                                            .testTag("settings_choose_workspace_button")
+                                    ) {
+                                        Icon(Icons.Rounded.CreateNewFolder, null, modifier = Modifier.size(18.dp))
+                                        Spacer(Modifier.width(6.dp))
+                                        Text(if (hasWorkspace) "Change Folder" else "Choose Folder")
+                                    }
+                                    if (hasWorkspace) {
+                                        OutlinedButton(
+                                            enabled = !isReindexingWorkspace,
+                                            onClick = { viewModel.reindexDownloadsAndWorkspace() },
+                                            modifier = Modifier.weight(1f)
+                                        ) {
+                                            Icon(Icons.Rounded.Refresh, null, modifier = Modifier.size(18.dp))
+                                            Spacer(Modifier.width(6.dp))
+                                            Text(if (isReindexingWorkspace) "Scanning…" else "Reindex")
+                                        }
                                     }
                                 }
                             }
                         }
-                    }
 
-                    StudioTab.ABOUT -> {
-                        item(key = "about_card") {
+                        item(key = "cw_workspace_toggles") {
+                            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                SettingsSwitchCard(
+                                    title = "Auto-Organize Imports into library/{series}/{episode}",
+                                    subtitle = "Automatically structure imported local media inside your Workspace folder",
+                                    checked = prefs.autoOrganizeImportsToWorkspace,
+                                    onCheckedChange = { viewModel.setBooleanSetting("auto_organize_imports", it) }
+                                )
+                                SettingsSwitchCard(
+                                    title = "Auto-Backup Snapshots to Workspace",
+                                    subtitle = "Default new encrypted .kurobackup files into Workspace/backups/",
+                                    checked = prefs.autoBackupToWorkspace,
+                                    onCheckedChange = { viewModel.setBooleanSetting("auto_backup_workspace", it) }
+                                )
+                                SettingsSwitchCard(
+                                    title = "Auto-Enrich AniList Metadata on Import",
+                                    subtitle = "Fetch posters, synopsis & episode counts automatically when adding series",
+                                    checked = prefs.autoEnrichAniListOnImport,
+                                    onCheckedChange = { viewModel.setBooleanSetting("auto_enrich_anilist", it) }
+                                )
+                                KuroSurfaceCard(modifier = Modifier.fillMaxWidth()) {
+                                    SettingsSliderItem(
+                                        label = "Folder Import Subfolder Scan Depth",
+                                        valueText = "${prefs.scanSubfoldersDepth} levels",
+                                        value = prefs.scanSubfoldersDepth.toFloat(),
+                                        valueRange = 1f..8f,
+                                        steps = 6,
+                                        onValueChange = { viewModel.setIntSetting("scan_subfolders_depth", it.toInt()) }
+                                    )
+                                }
+                            }
+                        }
+
+                        item(key = "storage_header") {
+                            SettingsSectionHeading(
+                                title = "Universal Cloud Sources",
+                                subtitle = "Cloudflare R2, AWS S3, Spaces, B2, Wasabi, MinIO & Workers"
+                            )
+                        }
+                        item(key = "storage_actions") {
+                            KuroSurfaceCard(modifier = Modifier.fillMaxWidth()) {
+                                Text(
+                                    "All credentials are encrypted strictly in Android Keystore and never written to your Workspace folder.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = scheme.onSurfaceVariant
+                                )
+                                Spacer(Modifier.height(10.dp))
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                                    Button(
+                                        onClick = {
+                                            editingProfile = null
+                                            showCreateProfileSheet = true
+                                        },
+                                        modifier = Modifier
+                                            .weight(1.2f)
+                                            .testTag("add_storage_profile_button")
+                                    ) {
+                                        Icon(Icons.Rounded.Add, null, modifier = Modifier.size(18.dp))
+                                        Spacer(Modifier.width(6.dp))
+                                        Text("Add Source")
+                                    }
+                                    OutlinedButton(
+                                        enabled = !isScanningCloud && storageProfiles.isNotEmpty(),
+                                        onClick = { viewModel.scanCloudBucketsNow() },
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .testTag("settings_scan_buckets_button")
+                                    ) {
+                                        Icon(Icons.Rounded.CloudSync, null, modifier = Modifier.size(18.dp))
+                                        Spacer(Modifier.width(6.dp))
+                                        Text(if (isScanningCloud) "Scanning…" else "Fetch R2/S3")
+                                    }
+                                }
+                            }
+                        }
+
+                        item(key = "auto_index_switch") {
+                            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                SettingsSwitchCard(
+                                    title = "Background Cloud Auto-Indexer",
+                                    subtitle = "Scan S3 / R2 buckets every 6h for new episodes in Library",
+                                    checked = prefs.autoIndexCloudEnabled,
+                                    onCheckedChange = { viewModel.setAutoIndexCloudEnabled(it) }
+                                )
+                                SettingsSwitchCard(
+                                    title = "Vault Downloads on Wi-Fi Only",
+                                    subtitle = "Restrict background KRV2 AES-GCM offline caching to unmetered Wi-Fi",
+                                    checked = prefs.vaultWifiOnly,
+                                    onCheckedChange = { viewModel.setVaultWifiOnly(it) }
+                                )
+                            }
+                        }
+
+                        if (storageProfiles.isEmpty()) {
+                            item(key = "storage_empty") {
+                                KuroSurfaceCard(modifier = Modifier.fillMaxWidth(), contentPadding = PaddingValues(8.dp)) {
+                                    KuroEmptyState(
+                                        title = "No Cloud Buckets Linked",
+                                        body = "Add Cloudflare R2, AWS S3, Spaces, B2, Wasabi, or MinIO to stream & auto-index directly in-app.",
+                                        lottie = KuroLottieVisual.EMPTY_STATE
+                                    )
+                                }
+                            }
+                        } else {
+                            items(storageProfiles, key = { "sp_${it.id}" }) { profile ->
+                                StorageProfileCard(
+                                    profile = profile,
+                                    onSetDefault = { viewModel.setDefaultStorageProfile(profile.id) },
+                                    onTest = { viewModel.testStorageProfile(profile) },
+                                    onBrowse = {
+                                        browsingProfile = profile
+                                        viewModel.browseBucket(profile, "")
+                                    },
+                                    onEdit = {
+                                        editingProfile = profile
+                                        showCreateProfileSheet = true
+                                    },
+                                    onDelete = {
+                                        requestConfirmOrRun(
+                                            title = "Remove Cloud Profile?",
+                                            message = "Delete '${profile.name}' (${profile.providerType.shortBadge}) and remove its encrypted credentials from Android Keystore?",
+                                            confirmLabel = "Remove Profile"
+                                        ) { viewModel.deleteStorageProfile(profile.id) }
+                                    }
+                                )
+                            }
+                        }
+
+                        item(key = "relay_card") {
+                            var vpsUrl by remember(prefs.serverConfig.vpsBaseUrl) { mutableStateOf(prefs.serverConfig.vpsBaseUrl) }
+                            var p2pUrl by remember(prefs.serverConfig.p2pBridgeUrl) { mutableStateOf(prefs.serverConfig.p2pBridgeUrl) }
+                            KuroSurfaceCard(modifier = Modifier.fillMaxWidth()) {
+                                Text("Optional VPS & P2P Relay", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                                Spacer(Modifier.height(8.dp))
+                                OutlinedTextField(
+                                    value = vpsUrl,
+                                    onValueChange = { vpsUrl = it },
+                                    label = { Text("VPS Transcode Base URL") },
+                                    singleLine = true,
+                                    shape = RoundedCornerShape(14.dp),
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+                                Spacer(Modifier.height(8.dp))
+                                OutlinedTextField(
+                                    value = p2pUrl,
+                                    onValueChange = { p2pUrl = it },
+                                    label = { Text("P2P / Magnet Stream Bridge URL") },
+                                    singleLine = true,
+                                    shape = RoundedCornerShape(14.dp),
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+                                Spacer(Modifier.height(10.dp))
+                                OutlinedButton(
+                                    onClick = {
+                                        viewModel.saveServerConfig(
+                                            prefs.serverConfig.copy(vpsBaseUrl = vpsUrl, p2pBridgeUrl = p2pUrl)
+                                        )
+                                    },
+                                    modifier = Modifier.fillMaxWidth()
+                                ) { Text("Save Relay URLs") }
+                            }
+                        }
+
+                        item(key = "cw_notifications_heading") {
+                            SettingsSectionHeading(
+                                title = "System Progress Notifications",
+                                subtitle = "Live Android notification tray bars for background jobs"
+                            )
+                        }
+                        item(key = "cw_notifications_switches") {
+                            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                SettingsSwitchCard(
+                                    title = "Upload Progress Notifications",
+                                    subtitle = "Show live percentage bar during 3-way S3 / R2 uploads",
+                                    checked = prefs.notifyUploadProgress,
+                                    onCheckedChange = { viewModel.setBooleanSetting("notify_upload", it) }
+                                )
+                                SettingsSwitchCard(
+                                    title = "Download Progress Notifications",
+                                    subtitle = "Show live progress while caching Offline Vault episodes",
+                                    checked = prefs.notifyDownloadProgress,
+                                    onCheckedChange = { viewModel.setBooleanSetting("notify_download", it) }
+                                )
+                                SettingsSwitchCard(
+                                    title = "Pre-Transcode Notifications",
+                                    subtitle = "Show real-time hardware Media3 encoding percentage",
+                                    checked = prefs.notifyTranscodeProgress,
+                                    onCheckedChange = { viewModel.setBooleanSetting("notify_transcode", it) }
+                                )
+                                SettingsSwitchCard(
+                                    title = "Torrent Server Status Notification",
+                                    subtitle = "Show active localhost port & peer count while streaming magnets",
+                                    checked = prefs.notifyTorrentServer,
+                                    onCheckedChange = { viewModel.setBooleanSetting("notify_torrent", it) }
+                                )
+                            }
+                        }
+
+                        item(key = "cw_safety_maintenance") {
+                            SettingsSectionHeading(
+                                title = "Safety, Maintenance & About",
+                                subtitle = "Confirmation safeguards, cache cleanup & Studio defaults"
+                            )
+                        }
+                        item(key = "cw_confirm_switch") {
+                            SettingsSwitchCard(
+                                title = "Confirm Destructive Actions",
+                                subtitle = "Show confirmation dialogs before deleting media, playlists, profiles, or ending parties",
+                                checked = prefs.confirmDestructiveActions,
+                                onCheckedChange = { viewModel.setBooleanSetting("confirm_destructive", it) },
+                                testTag = "setting_confirm_destructive_switch"
+                            )
+                        }
+                        item(key = "cw_maintenance_card") {
                             KuroSurfaceCard(modifier = Modifier.fillMaxWidth(), contentPadding = PaddingValues(18.dp)) {
                                 Text("Kuro Media Studio", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold, color = scheme.primary)
-                                Text("Version 1.0004 • Editorial Tonal Cinema Engine", style = MaterialTheme.typography.labelLarge)
-                                Spacer(Modifier.height(10.dp))
+                                Text("Version 1.0005 • 120Hz Editorial Cinema & Torrent Engine", style = MaterialTheme.typography.labelLarge)
+                                Spacer(Modifier.height(8.dp))
                                 Text(
-                                    "Account-free local-first media player with 120Hz spring motion, MKV/AniSkip chapters, live scrub filmstrip, full ASS vector & karaoke renderer, zero-cloud Wi-Fi LAN server, seekable KRV2 AES-GCM Vault, 3-way resumable S3 uploads, NTP-calibrated Watch Parties, and Passphrase-Synced Firestore Vaults.",
-                                    style = MaterialTheme.typography.bodyMedium,
+                                    "Local-first media suite with Google M3 player scrubber, minimalist PiP, opposite-side Volume/Brightness HUDs, swipeable 120Hz pages, Workspace folder organization, direct Torrent/Magnet server, hardware pre-transcoding, live Android notifications, ASS vector/karaoke subtitles, and E2EE Sync Vaults.",
+                                    style = MaterialTheme.typography.bodySmall,
                                     color = scheme.onSurfaceVariant
                                 )
                                 Spacer(Modifier.height(14.dp))
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                                    OutlinedButton(
+                                        onClick = {
+                                            requestConfirmOrRun(
+                                                title = "Clear Temporary Cache?",
+                                                message = "Delete temporary thumbnails and transcoder staging files? Your library, Vault, and Workspace media remain untouched.",
+                                                confirmLabel = "Clear Cache",
+                                                destructive = false
+                                            ) { viewModel.clearTemporaryCache() }
+                                        },
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .testTag("settings_clear_cache_button")
+                                    ) {
+                                        Icon(Icons.Rounded.CleaningServices, null, modifier = Modifier.size(16.dp))
+                                        Spacer(Modifier.width(4.dp))
+                                        Text("Clear Cache")
+                                    }
+                                    OutlinedButton(
+                                        onClick = {
+                                            requestConfirmOrRun(
+                                                title = "Reset Studio Preferences?",
+                                                message = "Restore playback, gesture, display, blur, notification, and torrent settings to factory defaults? Your library, profile, and cloud keys stay safe.",
+                                                confirmLabel = "Reset Defaults",
+                                                destructive = true
+                                            ) { viewModel.resetStudioPreferencesToDefaults() }
+                                        },
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .testTag("settings_reset_defaults_button")
+                                    ) {
+                                        Icon(Icons.Rounded.RestartAlt, null, modifier = Modifier.size(16.dp))
+                                        Spacer(Modifier.width(4.dp))
+                                        Text("Reset Prefs")
+                                    }
+                                }
+                                Spacer(Modifier.height(8.dp))
                                 Button(
                                     onClick = { viewModel.reopenSetupWizard() },
                                     modifier = Modifier.fillMaxWidth()
@@ -627,6 +800,16 @@ fun SettingsScreen(
             onDismiss = { browsingProfile = null }
         )
     }
+
+    KuroConfirmDialog(
+        visible = pendingConfirmAction != null,
+        title = pendingConfirmTitle,
+        message = pendingConfirmMessage,
+        confirmLabel = pendingConfirmLabel,
+        destructive = pendingConfirmDestructive,
+        onConfirm = { pendingConfirmAction?.invoke() },
+        onDismiss = { pendingConfirmAction = null }
+    )
 }
 
 @Composable
@@ -691,35 +874,6 @@ private fun StorageProfileCard(
             IconButton(onClick = onDelete) {
                 Icon(Icons.Rounded.DeleteOutline, contentDescription = "Delete profile")
             }
-        }
-    }
-}
-
-@Composable
-private fun SettingsSwitchCard(
-    title: String,
-    subtitle: String,
-    checked: Boolean,
-    onCheckedChange: (Boolean) -> Unit
-) {
-    KuroSurfaceCard(
-        modifier = Modifier.fillMaxWidth(),
-        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp)
-    ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween
-        ) {
-            Column(
-                modifier = Modifier
-                    .weight(1f)
-                    .padding(end = 12.dp)
-            ) {
-                Text(title, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
-                Text(subtitle, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            }
-            Switch(checked = checked, onCheckedChange = onCheckedChange)
         }
     }
 }
