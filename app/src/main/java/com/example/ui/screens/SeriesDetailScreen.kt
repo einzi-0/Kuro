@@ -1,7 +1,10 @@
 package com.example.ui.screens
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.spring
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -42,6 +45,7 @@ import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.SwapVert
 import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExtendedFloatingActionButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
@@ -50,8 +54,11 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
+import androidx.compose.material3.SwipeToDismissBox
+import androidx.compose.material3.SwipeToDismissBoxValue
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberSwipeToDismissBoxState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -60,10 +67,11 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -72,14 +80,15 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil.compose.AsyncImage
 import com.example.data.library.LibrarySeriesOrganizer
 import com.example.data.model.LibraryItem
-import com.example.ui.components.GlassCard
 import com.example.ui.components.formatTimeCompact
+import com.example.ui.components.kuroBounceClick
 import com.example.viewmodel.KuroViewModel
 
 /**
- * Rich Series Detail Screen inspired by modern anime library managers,
- * styled natively in Kuro's Mint Obsidian / Mint Slate design system.
+ * Rich Series Detail Screen styled natively in Kuro's Mint Obsidian / Mint Slate design system,
+ * with bidirectional swipe actions on episodes (swipe right: toggle watched, swipe left: vault KRV2).
  */
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun SeriesDetailScreen(
     seriesKey: String,
@@ -90,6 +99,7 @@ fun SeriesDetailScreen(
 ) {
     BackHandler { onBack() }
 
+    val haptic = LocalHapticFeedback.current
     val allItems by viewModel.libraryItems.collectAsStateWithLifecycle()
     val categories by viewModel.categories.collectAsStateWithLifecycle()
     val vaultItems by viewModel.vaultItems.collectAsStateWithLifecycle()
@@ -282,7 +292,12 @@ fun SeriesDetailScreen(
                         modifier = Modifier
                             .fillMaxWidth()
                             .padding(horizontal = 20.dp, vertical = 6.dp)
-                            .animateContentSize(),
+                            .animateContentSize(
+                                animationSpec = spring(
+                                    dampingRatio = Spring.DampingRatioNoBouncy,
+                                    stiffness = Spring.StiffnessMediumLow
+                                )
+                            ),
                         verticalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
                         if (series.synopsis.isNotBlank()) {
@@ -349,13 +364,13 @@ fun SeriesDetailScreen(
                                     shape = RoundedCornerShape(12.dp),
                                     color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
                                     modifier = Modifier
-                                        .width(120.dp)
-                                        .clickable {
+                                        .width(126.dp)
+                                        .kuroBounceClick(pressedScale = 0.95f) {
                                             viewModel.playLibraryItem(rel.resumeEpisode)
                                             onOpenPlayer()
                                         }
                                 ) {
-                                    Column(modifier = Modifier.padding(8.dp)) {
+                                    Column(modifier = Modifier.padding(10.dp)) {
                                         Text(
                                             rel.title,
                                             style = MaterialTheme.typography.labelMedium,
@@ -388,11 +403,18 @@ fun SeriesDetailScreen(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text(
-                        text = "${displayedEpisodes.size} episodes",
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.Bold
-                    )
+                    Column {
+                        Text(
+                            text = "${displayedEpisodes.size} episodes",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Text(
+                            text = "Swipe right: watched • Swipe left: offline Vault",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
                     Text(
                         text = if (sortDescending) "Newest first" else "Oldest first",
                         style = MaterialTheme.typography.labelMedium,
@@ -401,7 +423,7 @@ fun SeriesDetailScreen(
                 }
             }
 
-            // Episode Rows
+            // Swipeable Episode Rows
             items(displayedEpisodes, key = { it.id }) { episode ->
                 val isVaulted = episode.id in vaultIds
                 val epLabel = if (episode.episodeNumber > 0) {
@@ -416,75 +438,137 @@ fun SeriesDetailScreen(
                     } else {
                         append(episode.sourceType)
                     }
-                    if (isVaulted) append(" • Vaulted")
+                    if (isVaulted) append(" • KRV2 Vaulted")
                 }
 
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clickable {
-                            viewModel.playLibraryItem(episode)
-                            onOpenPlayer()
-                        }
-                        .padding(horizontal = 20.dp, vertical = 10.dp)
-                ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        IconButton(
-                            onClick = { viewModel.toggleEpisodeWatched(episode) },
-                            modifier = Modifier.size(36.dp)
-                        ) {
-                            Icon(
-                                imageVector = if (episode.isCompleted) Icons.Rounded.CheckCircle else Icons.Rounded.RadioButtonUnchecked,
-                                contentDescription = "Toggle watched",
-                                tint = if (episode.isCompleted) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                        Spacer(Modifier.width(8.dp))
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = epLabel,
-                                style = MaterialTheme.typography.titleSmall,
-                                fontWeight = FontWeight.SemiBold,
-                                color = if (episode.isCompleted) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.onSurface,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                            Text(
-                                text = metaLine,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                maxLines = 1
-                            )
-                        }
-                        IconButton(onClick = { viewModel.downloadToVault(episode) }) {
-                            Icon(
-                                Icons.Rounded.DownloadForOffline,
-                                contentDescription = "Save to offline vault",
-                                tint = if (isVaulted) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                        IconButton(onClick = { viewModel.deleteLibraryItem(episode.id) }) {
-                            Icon(
-                                Icons.Rounded.DeleteOutline,
-                                contentDescription = "Remove episode",
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
+                val dismissState = rememberSwipeToDismissBoxState(
+                    confirmValueChange = { value ->
+                        when (value) {
+                            SwipeToDismissBoxValue.StartToEnd -> {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                viewModel.toggleEpisodeWatched(episode)
+                                false
+                            }
+                            SwipeToDismissBoxValue.EndToStart -> {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                viewModel.downloadToVault(episode)
+                                false
+                            }
+                            SwipeToDismissBoxValue.Settled -> false
                         }
                     }
-                    if (episode.progressFraction > 0.02f && !episode.isCompleted) {
-                        Spacer(Modifier.height(6.dp))
-                        LinearProgressIndicator(
-                            progress = { episode.progressFraction },
-                            color = MaterialTheme.colorScheme.primary,
-                            trackColor = MaterialTheme.colorScheme.surfaceVariant,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(3.dp)
-                                .clip(CircleShape)
+                )
+
+                SwipeToDismissBox(
+                    state = dismissState,
+                    backgroundContent = {
+                        val dir = dismissState.dismissDirection
+                        val bgColor by animateColorAsState(
+                            targetValue = when (dir) {
+                                SwipeToDismissBoxValue.StartToEnd -> MaterialTheme.colorScheme.primaryContainer
+                                SwipeToDismissBoxValue.EndToStart -> MaterialTheme.colorScheme.secondaryContainer
+                                SwipeToDismissBoxValue.Settled -> Color.Transparent
+                            },
+                            label = "ep_swipe_bg"
                         )
+                        Row(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .background(bgColor)
+                                .padding(horizontal = 24.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = if (dir == SwipeToDismissBoxValue.EndToStart) Arrangement.End else Arrangement.Start
+                        ) {
+                            if (dir == SwipeToDismissBoxValue.StartToEnd) {
+                                Icon(Icons.Rounded.CheckCircle, null, tint = MaterialTheme.colorScheme.onPrimaryContainer)
+                                Spacer(Modifier.width(8.dp))
+                                Text(
+                                    if (episode.isCompleted) "Mark Unwatched" else "Mark Watched",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.onPrimaryContainer
+                                )
+                            } else if (dir == SwipeToDismissBoxValue.EndToStart) {
+                                Text(
+                                    "Save to KRV2 Vault",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.onSecondaryContainer
+                                )
+                                Spacer(Modifier.width(8.dp))
+                                Icon(Icons.Rounded.DownloadForOffline, null, tint = MaterialTheme.colorScheme.onSecondaryContainer)
+                            }
+                        }
+                    }
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(MaterialTheme.colorScheme.background)
+                            .clickable {
+                                viewModel.playLibraryItem(episode)
+                                onOpenPlayer()
+                            }
+                            .padding(horizontal = 20.dp, vertical = 10.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            IconButton(
+                                onClick = { viewModel.toggleEpisodeWatched(episode) },
+                                modifier = Modifier.size(36.dp)
+                            ) {
+                                Icon(
+                                    imageVector = if (episode.isCompleted) Icons.Rounded.CheckCircle else Icons.Rounded.RadioButtonUnchecked,
+                                    contentDescription = "Toggle watched",
+                                    tint = if (episode.isCompleted) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            Spacer(Modifier.width(8.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = epLabel,
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = if (episode.isCompleted) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.onSurface,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    text = metaLine,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1
+                                )
+                            }
+                            IconButton(onClick = { viewModel.downloadToVault(episode) }) {
+                                Icon(
+                                    Icons.Rounded.DownloadForOffline,
+                                    contentDescription = "Save to offline vault",
+                                    tint = if (isVaulted) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            IconButton(onClick = { viewModel.deleteLibraryItem(episode.id) }) {
+                                Icon(
+                                    Icons.Rounded.DeleteOutline,
+                                    contentDescription = "Remove episode",
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                        if (episode.progressFraction > 0.02f && !episode.isCompleted) {
+                            Spacer(Modifier.height(6.dp))
+                            LinearProgressIndicator(
+                                progress = { episode.progressFraction },
+                                color = MaterialTheme.colorScheme.primary,
+                                trackColor = MaterialTheme.colorScheme.surfaceVariant,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(3.dp)
+                                    .clip(CircleShape)
+                            )
+                        }
                     }
                 }
             }
@@ -554,7 +638,7 @@ private fun SeriesQuickAction(
         verticalArrangement = Arrangement.spacedBy(4.dp),
         modifier = Modifier
             .clip(RoundedCornerShape(12.dp))
-            .clickable(onClick = onClick)
+            .kuroBounceClick(pressedScale = 0.92f, onClick = onClick)
             .padding(horizontal = 10.dp, vertical = 8.dp)
     ) {
         Icon(icon, contentDescription = label, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(22.dp))

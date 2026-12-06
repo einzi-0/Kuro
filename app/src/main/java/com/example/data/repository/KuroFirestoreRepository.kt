@@ -2,15 +2,21 @@ package com.example.data.repository
 
 import android.content.Context
 import com.example.R
+import com.example.data.model.DanmakuComment
+import com.example.data.model.DanmakuMode
 import com.example.data.model.EncryptedChatMessage
+import com.example.data.model.NtpSyncMetrics
 import com.example.data.model.ParticipantMatchStatus
 import com.example.data.model.R2MediaStatus
 import com.example.data.model.RoomParticipant
 import com.example.data.model.SyncHealthStatus
 import com.example.data.model.VoiceParticipant
+import com.example.data.model.WatchPartyQueueItem
 import com.example.data.model.WatchRoom
 import com.example.data.model.WatchRoomMediaSource
 import com.example.data.model.WatchRoomMode
+import com.example.media.NtpClockCalibrator
+import com.google.firebase.firestore.Source
 import com.example.data.network.OperationType
 import com.example.data.network.handleFirestoreError
 import com.google.firebase.firestore.DocumentSnapshot
@@ -620,6 +626,223 @@ class KuroFirestoreRepository(
             throw e
         } catch (e: Exception) {
             handleFirestoreError(e, OperationType.DELETE, path, sessionUserId)
+            Result.failure(e)
+        }
+    }
+
+    // --- WATCH PARTY v2: NTP CLOCK CALIBRATION (5-SAMPLE RTT) ---
+
+    suspend fun calibrateRoomClock(roomCode: String, samplesCount: Int = 5): Result<NtpSyncMetrics> {
+        val safeCode = sanitizeDocId(roomCode.uppercase())
+        val path = "rooms/$safeCode/clockPings"
+        return try {
+            val uid = requireActorId()
+            val pingRef = db.collection("rooms").document(safeCode)
+                .collection("clockPings").document(uid)
+            val samples = mutableListOf<NtpClockCalibrator.ClockSample>()
+            repeat(samplesCount.coerceIn(3, 7)) { seq ->
+                val t0 = System.currentTimeMillis()
+                pingRef.set(
+                    mapOf(
+                        "userId" to uid,
+                        "seq" to seq,
+                        "pingedAt" to FieldValue.serverTimestamp()
+                    )
+                ).await()
+                val snap = pingRef.get(Source.SERVER).await()
+                val t3 = System.currentTimeMillis()
+                val serverTs = snap.getTimestamp("pingedAt")?.toDate()?.time
+                if (serverTs != null && serverTs > 0L) {
+                    samples.add(NtpClockCalibrator.ClockSample(t0, serverTs, t3))
+                }
+            }
+            Result.success(NtpClockCalibrator.estimate(samples))
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, path, sessionUserId)
+            Result.failure(e)
+        }
+    }
+
+    // --- WATCH PARTY v2: COLLABORATIVE QUEUE & LIVE EPISODE VOTING ---
+
+    fun observeRoomQueue(roomCode: String): Flow<List<WatchPartyQueueItem>> = flow {
+        val uid = requireActorId()
+        val safeCode = sanitizeDocId(roomCode.uppercase())
+        val path = "rooms/$safeCode/queue"
+        emitAll(
+            db.collection("rooms").document(safeCode).collection("queue")
+                .snapshots()
+                .map { snapshot ->
+                    snapshot.toObjects(
+                        WatchPartyQueueItem::class.java,
+                        DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+                    ).filter { !it.played }
+                        .sortedWith(
+                            compareByDescending<WatchPartyQueueItem> { it.voteCount }
+                                .thenBy { it.createdAt?.toDate()?.time ?: Long.MAX_VALUE }
+                        )
+                }
+                .wrapFirestoreFlow(uid, OperationType.LIST, path)
+        )
+    }
+
+    suspend fun proposeQueueItem(
+        roomCode: String,
+        title: String,
+        mediaUrl: String,
+        coverUrl: String,
+        proposerName: String,
+        memberUids: List<String>
+    ): Result<Unit> {
+        val safeCode = sanitizeDocId(roomCode.uppercase())
+        val itemId = sanitizeDocId("q_${UUID.randomUUID().toString().replace("-", "").take(14)}")
+        val path = "rooms/$safeCode/queue/$itemId"
+        return try {
+            val uid = requireActorId()
+            val safeUrl = sanitizeSharedMediaUrl(mediaUrl)
+            require(safeUrl.isNotBlank()) { "Provide a valid cloud or HTTP stream URL to propose for the Watch Party queue." }
+            val scopedMembers = (memberUids + uid).distinct().take(20)
+            val payload = mapOf(
+                "title" to title.trim().ifBlank { "Queued Episode" }.take(180),
+                "mediaUrl" to safeUrl,
+                "coverUrl" to coverUrl.trim().take(1024),
+                "proposedByUid" to uid,
+                "proposedByName" to proposerName.trim().ifBlank { "Member" }.take(80),
+                "voterUids" to listOf(uid),
+                "voteCount" to 1,
+                "played" to false,
+                "memberUids" to scopedMembers,
+                "createdAt" to FieldValue.serverTimestamp()
+            )
+            db.collection("rooms").document(safeCode).collection("queue")
+                .document(itemId).set(payload).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.CREATE, path, sessionUserId)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun toggleQueueVote(roomCode: String, item: WatchPartyQueueItem): Result<Unit> {
+        val safeCode = sanitizeDocId(roomCode.uppercase())
+        val safeId = sanitizeDocId(item.id)
+        val path = "rooms/$safeCode/queue/$safeId"
+        return try {
+            val uid = requireActorId()
+            val updatedVoters = if (uid in item.voterUids) {
+                item.voterUids.filter { it != uid }
+            } else {
+                (item.voterUids + uid).distinct().take(20)
+            }
+            db.collection("rooms").document(safeCode).collection("queue").document(safeId)
+                .update(
+                    mapOf(
+                        "voterUids" to updatedVoters,
+                        "voteCount" to updatedVoters.size
+                    )
+                ).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path, sessionUserId)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun markQueueItemPlayed(roomCode: String, itemId: String): Result<Unit> {
+        val safeCode = sanitizeDocId(roomCode.uppercase())
+        val safeId = sanitizeDocId(itemId)
+        val path = "rooms/$safeCode/queue/$safeId"
+        return try {
+            requireActorId()
+            db.collection("rooms").document(safeCode).collection("queue").document(safeId)
+                .update(mapOf("played" to true)).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path, sessionUserId)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun deleteQueueItem(roomCode: String, itemId: String): Result<Unit> {
+        val safeCode = sanitizeDocId(roomCode.uppercase())
+        val safeId = sanitizeDocId(itemId)
+        val path = "rooms/$safeCode/queue/$safeId"
+        return try {
+            requireActorId()
+            db.collection("rooms").document(safeCode).collection("queue").document(safeId)
+                .delete().await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.DELETE, path, sessionUserId)
+            Result.failure(e)
+        }
+    }
+
+    // --- WATCH PARTY v2: TIMED DANMAKU BULLET COMMENTS ---
+
+    fun observeRoomDanmaku(roomCode: String): Flow<List<DanmakuComment>> = flow {
+        val uid = requireActorId()
+        val safeCode = sanitizeDocId(roomCode.uppercase())
+        val path = "rooms/$safeCode/danmaku"
+        emitAll(
+            db.collection("rooms").document(safeCode).collection("danmaku")
+                .snapshots()
+                .map { snapshot ->
+                    snapshot.toObjects(
+                        DanmakuComment::class.java,
+                        DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+                    ).sortedBy { it.timeMs }
+                }
+                .wrapFirestoreFlow(uid, OperationType.LIST, path)
+        )
+    }
+
+    suspend fun sendRoomDanmaku(
+        roomCode: String,
+        mediaKey: String,
+        senderName: String,
+        text: String,
+        timeMs: Long,
+        colorArgb: Long,
+        mode: DanmakuMode,
+        memberUids: List<String>
+    ): Result<Unit> {
+        val safeCode = sanitizeDocId(roomCode.uppercase())
+        val commentId = sanitizeDocId("dm_${UUID.randomUUID().toString().replace("-", "").take(14)}")
+        val path = "rooms/$safeCode/danmaku/$commentId"
+        return try {
+            val uid = requireActorId()
+            val cleanText = text.trim().take(120)
+            require(cleanText.isNotEmpty()) { "Danmaku comment cannot be empty." }
+            val scopedMembers = (memberUids + uid).distinct().take(20)
+            val payload = mapOf(
+                "mediaKey" to mediaKey.take(160),
+                "senderUid" to uid,
+                "senderName" to senderName.trim().ifBlank { "Viewer" }.take(80),
+                "text" to cleanText,
+                "timeMs" to timeMs.coerceIn(0L, 86_400_000L),
+                "colorArgb" to colorArgb,
+                "mode" to mode.name,
+                "memberUids" to scopedMembers,
+                "createdAt" to FieldValue.serverTimestamp()
+            )
+            db.collection("rooms").document(safeCode).collection("danmaku")
+                .document(commentId).set(payload).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.CREATE, path, sessionUserId)
             Result.failure(e)
         }
     }

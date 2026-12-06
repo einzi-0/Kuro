@@ -654,3 +654,178 @@ data class VoiceParticipant(
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null
 )
+
+// ==================== KURO v1.0003 ADVANCED MODELS ====================
+
+enum class ChapterType(val label: String, val badge: String) {
+    OPENING("Opening", "OP"),
+    ENDING("Ending", "ED"),
+    RECAP("Recap", "RECAP"),
+    PREVIEW("Preview", "NEXT"),
+    CHAPTER("Chapter", "CH");
+
+    companion object {
+        fun fromRaw(raw: String?): ChapterType =
+            entries.firstOrNull { it.name == raw } ?: CHAPTER
+    }
+}
+
+@Immutable
+data class MediaChapter(
+    val id: String = "",
+    val title: String = "",
+    val startMs: Long = 0L,
+    val endMs: Long = 0L,
+    val type: ChapterType = ChapterType.CHAPTER,
+    val source: String = "MKV" // "MKV" or "ANISKIP"
+)
+
+enum class VideoLutPreset(
+    val label: String,
+    val subtitle: String,
+    val contrast: Float,
+    val saturation: Float,
+    val warmth: Float,
+    val gamma: Float,
+    val oledBlackCrush: Float
+) {
+    ORIGINAL("Original", "Untouched source grade", 1.0f, 1.0f, 0.0f, 1.0f, 0.0f),
+    ANIME_VIVID("Anime Vivid", "Crisp cel saturation & pop", 1.08f, 1.24f, 0.02f, 0.96f, 0.02f),
+    OLED_CINEMA("OLED Cinema", "Deep true blacks & HDR punch", 1.14f, 1.10f, 0.03f, 0.94f, 0.05f),
+    STUDIO_REC709("Studio Rec.709", "Balanced mastering curve", 1.03f, 0.98f, 0.0f, 1.02f, 0.0f),
+    MANGA_NOIR("Manga Noir", "High-contrast monochrome ink", 1.26f, 0.05f, 0.0f, 0.95f, 0.06f),
+    WARM_NIGHT("Warm Night", "Blue-light reduced late viewing", 0.96f, 0.92f, 0.24f, 1.04f, 0.01f);
+
+    companion object {
+        fun fromRaw(raw: String?): VideoLutPreset =
+            entries.firstOrNull { it.name == raw } ?: ORIGINAL
+    }
+}
+
+@Immutable
+data class AudioDspConfig(
+    val bassBoostStrength: Int = 0,       // 0..1000
+    val virtualizerStrength: Int = 0,     // 0..1000
+    val nightCompressorEnabled: Boolean = false,
+    val loudnessNormalizerEnabled: Boolean = false,
+    val stereoWidthPercent: Int = 100     // 50..150
+)
+
+enum class DanmakuMode(val label: String) {
+    SCROLL("Scroll"),
+    TOP("Top"),
+    BOTTOM("Bottom");
+
+    companion object {
+        fun fromRaw(raw: String?): DanmakuMode =
+            entries.firstOrNull { it.name == raw } ?: SCROLL
+    }
+}
+
+@Keep
+@IgnoreExtraProperties
+@Immutable
+data class DanmakuComment(
+    @DocumentId val id: String = "",
+    val mediaKey: String = "",
+    val senderUid: String = "",
+    val senderName: String = "",
+    val text: String = "",
+    val timeMs: Long = 0L,
+    val colorArgb: Long = 0xFFCCFFEE,
+    val mode: String = DanmakuMode.SCROLL.name,
+    val memberUids: List<String> = emptyList(),
+    @ServerTimestamp val createdAt: Timestamp? = null
+)
+
+@Immutable
+data class DanmakuConfig(
+    val enabled: Boolean = true,
+    val opacity: Float = 0.85f,
+    val speedMultiplier: Float = 1.0f,
+    val maxLanes: Int = 6,
+    val fontSizeSp: Float = 16f
+)
+
+@Keep
+@IgnoreExtraProperties
+@Immutable
+data class WatchPartyQueueItem(
+    @DocumentId val id: String = "",
+    val title: String = "",
+    val mediaUrl: String = "",
+    val coverUrl: String = "",
+    val proposedByUid: String = "",
+    val proposedByName: String = "",
+    val voterUids: List<String> = emptyList(),
+    val voteCount: Int = 0,
+    val played: Boolean = false,
+    val memberUids: List<String> = emptyList(),
+    @ServerTimestamp val createdAt: Timestamp? = null
+)
+
+@Immutable
+data class NtpSyncMetrics(
+    val calibrated: Boolean = false,
+    val offsetMs: Long = 0L,
+    val rttMs: Long = 0L,
+    val jitterMs: Long = 0L,
+    val sampleCount: Int = 0,
+    val lastCalibratedMs: Long = 0L
+)
+
+@Immutable
+data class CloudUpdateItem(
+    val id: String,
+    val storageProfileId: String,
+    val providerBadge: String,
+    val objectKey: String,
+    val seriesTitle: String,
+    val displayName: String,
+    val episodeNumber: Int,
+    val resolution: String,
+    val coverUrl: String,
+    val sizeBytes: Long,
+    val discoveredAtMs: Long,
+    val importedToLibrary: Boolean = false
+)
+
+@Immutable
+data class LrcLine(
+    val startMs: Long,
+    val endMs: Long,
+    val text: String,
+    val words: List<LrcWord> = emptyList()
+)
+
+@Immutable
+data class LrcWord(
+    val startMs: Long,
+    val endMs: Long,
+    val text: String
+)
+
+@Immutable
+data class LanServerStatus(
+    val running: Boolean = false,
+    val hostIp: String = "",
+    val port: Int = 0,
+    val sessionToken: String = "",
+    val streamUrl: String = "",
+    val webCompanionUrl: String = "",
+    val activeTitle: String = "",
+    val connectedClients: Int = 0,
+    val error: String? = null
+)
+
+@Immutable
+data class DiscoveredLanRoom(
+    val serviceName: String,
+    val hostName: String,
+    val hostIp: String,
+    val port: Int,
+    val roomTitle: String,
+    val webUrl: String,
+    val streamUrl: String
+)
+

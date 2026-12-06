@@ -30,15 +30,18 @@ class AssSpatialSubtitleTest {
     """.trimIndent()
 
     @Test
-    fun `parses PlayRes, V4+ Styles, pos, move, rotation, and filters vector drawing commands`() {
+    fun `parses PlayRes, V4+ Styles, pos, move, rotation, and parses vector drawing commands`() {
         val track = SubtitleEngine.parse(sampleAssScript, "episode01.ass")
 
         assertEquals(SubtitleFormat.ASS, track.format)
         assertEquals(1920f, track.playResX, 0.01f)
         assertEquals(1080f, track.playResY, 0.01f)
         assertEquals(2, track.styles.size)
-        // Vector drawing line (\p1) must be excluded -> 3 readable cues remain
-        assertEquals(3, track.cues.size)
+        // v1.0003 parses \p1 vector drawing line as a dedicated AssVectorDrawing cue -> 4 total cues
+        assertEquals(4, track.cues.size)
+        val vectorCue = track.cues.firstOrNull { it.vectorDrawing != null }
+        assertNotNull(vectorCue)
+        assertTrue(vectorCue!!.vectorDrawing!!.commands.size >= 4)
 
         val dialogue = track.cues.first { it.text.contains("Regular bottom") }
         assertEquals(2, dialogue.alignment)

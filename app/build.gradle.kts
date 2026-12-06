@@ -16,8 +16,8 @@ android {
     applicationId = "com.aistudio.kuro.vxrqmz"
     minSdk = 24
     targetSdk = 36
-    versionCode = 3
-    versionName = "1.0002"
+    versionCode = 4
+    versionName = "1.0003"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }
@@ -124,6 +124,7 @@ dependencies {
   implementation(libs.androidx.media3.ui)
   implementation(libs.androidx.media3.common)
   implementation(libs.androidx.mediarouter)
+  implementation(libs.androidx.work.runtime.ktx)
   implementation(libs.kotlinx.coroutines.android)
   implementation(libs.kotlinx.coroutines.core)
   implementation(libs.logging.interceptor)

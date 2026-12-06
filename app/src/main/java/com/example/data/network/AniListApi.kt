@@ -17,12 +17,13 @@ data class AniListMediaMetadata(
     val synopsis: String,
     val genres: List<String>,
     val episodes: Int,
-    val averageScore: Int
+    val averageScore: Int,
+    val malId: Int = 0
 )
 
 /**
  * Live GraphQL client for AniList (https://graphql.anilist.co — zero API key required).
- * Automatically fetches cover art, widescreen banners, synopsis, and genres for parsed MKV releases.
+ * Automatically fetches cover art, widescreen banners, synopsis, genres, and MAL ID for AniSkip.
  */
 class AniListApi(
     private val client: OkHttpClient = OkHttpClient.Builder()
@@ -41,6 +42,7 @@ class AniListApi(
             query (${'$'}search: String) {
               Media(search: ${'$'}search, type: ANIME, sort: SEARCH_MATCH) {
                 id
+                idMal
                 title { english romaji native }
                 coverImage { extraLarge large }
                 bannerImage
@@ -113,7 +115,8 @@ class AniListApi(
                     synopsis = cleanDesc,
                     genres = genres,
                     episodes = media.optInt("episodes", 0),
-                    averageScore = media.optInt("averageScore", 0)
+                    averageScore = media.optInt("averageScore", 0),
+                    malId = media.optInt("idMal", 0)
                 )
             }
         } catch (_: Exception) {

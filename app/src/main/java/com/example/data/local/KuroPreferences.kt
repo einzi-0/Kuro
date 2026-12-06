@@ -11,7 +11,9 @@ import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.example.data.crypto.KuroCrypto
 import com.example.data.model.AssOverrideMode
+import com.example.data.model.AudioDspConfig
 import com.example.data.model.AudioEqPreset
+import com.example.data.model.DanmakuConfig
 import com.example.data.model.KuroThemePreset
 import com.example.data.model.LibrarySortOption
 import com.example.data.model.LibraryViewMode
@@ -21,6 +23,7 @@ import com.example.data.model.SubtitleFontOption
 import com.example.data.model.SubtitleStyleConfig
 import com.example.data.model.TranscodeProfile
 import com.example.data.model.VideoAspectMode
+import com.example.data.model.VideoLutPreset
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
@@ -40,9 +43,15 @@ data class KuroLocalPrefs(
     val backgroundAudioEnabled: Boolean = false,
     val showStatsOverlay: Boolean = false,
     val introSkipSeconds: Int = 85,
+    val autoSkipOpEdEnabled: Boolean = true,
     val audioDelayMs: Long = 0L,
     val nightVolumeBoostPercent: Int = 100,
     val audioEqPreset: AudioEqPreset = AudioEqPreset.FLAT,
+    val audioDsp: AudioDspConfig = AudioDspConfig(),
+    val videoLutPreset: VideoLutPreset = VideoLutPreset.ORIGINAL,
+    val danmakuConfig: DanmakuConfig = DanmakuConfig(),
+    val vaultWifiOnly: Boolean = false,
+    val autoIndexCloudEnabled: Boolean = false,
     val defaultAspectMode: VideoAspectMode = VideoAspectMode.ORIGINAL_FIT,
     val libraryViewMode: LibraryViewMode = LibraryViewMode.GRID_2,
     val librarySortOption: LibrarySortOption = LibrarySortOption.RECENTLY_WATCHED,
@@ -67,9 +76,21 @@ class KuroPreferences(private val context: Context) {
         val BACKGROUND_AUDIO = booleanPreferencesKey("background_audio_enabled")
         val SHOW_STATS = booleanPreferencesKey("show_stats_overlay")
         val INTRO_SKIP_SEC = intPreferencesKey("intro_skip_seconds")
+        val AUTO_SKIP_OP_ED = booleanPreferencesKey("auto_skip_op_ed_v3")
         val AUDIO_DELAY_MS = longPreferencesKey("audio_delay_ms")
         val VOLUME_BOOST_PCT = intPreferencesKey("night_volume_boost_pct")
         val AUDIO_EQ_PRESET = stringPreferencesKey("audio_eq_preset")
+        val DSP_BASS_BOOST = intPreferencesKey("dsp_bass_boost_strength")
+        val DSP_VIRTUALIZER = intPreferencesKey("dsp_virtualizer_strength")
+        val DSP_NIGHT_COMPRESSOR = booleanPreferencesKey("dsp_night_compressor")
+        val DSP_LOUDNESS_NORM = booleanPreferencesKey("dsp_loudness_norm")
+        val VIDEO_LUT_PRESET = stringPreferencesKey("video_lut_preset_v3")
+        val DANMAKU_ENABLED = booleanPreferencesKey("danmaku_enabled_v3")
+        val DANMAKU_OPACITY = floatPreferencesKey("danmaku_opacity_v3")
+        val DANMAKU_SPEED = floatPreferencesKey("danmaku_speed_v3")
+        val DANMAKU_MAX_LANES = intPreferencesKey("danmaku_max_lanes_v3")
+        val VAULT_WIFI_ONLY = booleanPreferencesKey("vault_wifi_only_v3")
+        val AUTO_INDEX_CLOUD = booleanPreferencesKey("auto_index_cloud_v3")
         val ASPECT_MODE = stringPreferencesKey("default_aspect_mode")
         val LIBRARY_VIEW_MODE = stringPreferencesKey("library_view_mode")
         val LIBRARY_SORT = stringPreferencesKey("library_sort_option")
@@ -144,9 +165,25 @@ class KuroPreferences(private val context: Context) {
             backgroundAudioEnabled = p[Keys.BACKGROUND_AUDIO] ?: false,
             showStatsOverlay = p[Keys.SHOW_STATS] ?: false,
             introSkipSeconds = (p[Keys.INTRO_SKIP_SEC] ?: 85).coerceIn(15, 180),
+            autoSkipOpEdEnabled = p[Keys.AUTO_SKIP_OP_ED] ?: true,
             audioDelayMs = (p[Keys.AUDIO_DELAY_MS] ?: 0L).coerceIn(-5000L, 5000L),
             nightVolumeBoostPercent = (p[Keys.VOLUME_BOOST_PCT] ?: 100).coerceIn(100, 200),
             audioEqPreset = AudioEqPreset.fromRaw(p[Keys.AUDIO_EQ_PRESET]),
+            audioDsp = AudioDspConfig(
+                bassBoostStrength = (p[Keys.DSP_BASS_BOOST] ?: 0).coerceIn(0, 1000),
+                virtualizerStrength = (p[Keys.DSP_VIRTUALIZER] ?: 0).coerceIn(0, 1000),
+                nightCompressorEnabled = p[Keys.DSP_NIGHT_COMPRESSOR] ?: false,
+                loudnessNormalizerEnabled = p[Keys.DSP_LOUDNESS_NORM] ?: false
+            ),
+            videoLutPreset = VideoLutPreset.fromRaw(p[Keys.VIDEO_LUT_PRESET]),
+            danmakuConfig = DanmakuConfig(
+                enabled = p[Keys.DANMAKU_ENABLED] ?: true,
+                opacity = (p[Keys.DANMAKU_OPACITY] ?: 0.85f).coerceIn(0.2f, 1f),
+                speedMultiplier = (p[Keys.DANMAKU_SPEED] ?: 1.0f).coerceIn(0.6f, 1.8f),
+                maxLanes = (p[Keys.DANMAKU_MAX_LANES] ?: 6).coerceIn(2, 10)
+            ),
+            vaultWifiOnly = p[Keys.VAULT_WIFI_ONLY] ?: false,
+            autoIndexCloudEnabled = p[Keys.AUTO_INDEX_CLOUD] ?: false,
             defaultAspectMode = VideoAspectMode.fromRaw(p[Keys.ASPECT_MODE]),
             libraryViewMode = LibraryViewMode.entries.firstOrNull { it.name == p[Keys.LIBRARY_VIEW_MODE] }
                 ?: LibraryViewMode.GRID_2,
@@ -279,6 +316,40 @@ class KuroPreferences(private val context: Context) {
 
     suspend fun setIntroSkipSeconds(seconds: Int) {
         context.kuroDataStore.edit { it[Keys.INTRO_SKIP_SEC] = seconds.coerceIn(15, 180) }
+    }
+
+    suspend fun setAutoSkipOpEdEnabled(enabled: Boolean) {
+        context.kuroDataStore.edit { it[Keys.AUTO_SKIP_OP_ED] = enabled }
+    }
+
+    suspend fun setAudioDspConfig(config: AudioDspConfig) {
+        context.kuroDataStore.edit {
+            it[Keys.DSP_BASS_BOOST] = config.bassBoostStrength.coerceIn(0, 1000)
+            it[Keys.DSP_VIRTUALIZER] = config.virtualizerStrength.coerceIn(0, 1000)
+            it[Keys.DSP_NIGHT_COMPRESSOR] = config.nightCompressorEnabled
+            it[Keys.DSP_LOUDNESS_NORM] = config.loudnessNormalizerEnabled
+        }
+    }
+
+    suspend fun setVideoLutPreset(preset: VideoLutPreset) {
+        context.kuroDataStore.edit { it[Keys.VIDEO_LUT_PRESET] = preset.name }
+    }
+
+    suspend fun saveDanmakuConfig(config: DanmakuConfig) {
+        context.kuroDataStore.edit {
+            it[Keys.DANMAKU_ENABLED] = config.enabled
+            it[Keys.DANMAKU_OPACITY] = config.opacity.coerceIn(0.2f, 1f)
+            it[Keys.DANMAKU_SPEED] = config.speedMultiplier.coerceIn(0.6f, 1.8f)
+            it[Keys.DANMAKU_MAX_LANES] = config.maxLanes.coerceIn(2, 10)
+        }
+    }
+
+    suspend fun setVaultWifiOnly(enabled: Boolean) {
+        context.kuroDataStore.edit { it[Keys.VAULT_WIFI_ONLY] = enabled }
+    }
+
+    suspend fun setAutoIndexCloudEnabled(enabled: Boolean) {
+        context.kuroDataStore.edit { it[Keys.AUTO_INDEX_CLOUD] = enabled }
     }
 
     suspend fun setAudioDelayMs(delayMs: Long) {

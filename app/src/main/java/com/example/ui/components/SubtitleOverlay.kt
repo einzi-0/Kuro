@@ -1,5 +1,6 @@
 package com.example.ui.components
 
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -16,15 +17,21 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.ClipOp
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -34,18 +41,27 @@ import androidx.compose.ui.unit.sp
 import com.example.data.model.AssOverrideMode
 import com.example.data.model.SubtitleStyleConfig
 import com.example.data.model.VideoAspectMode
+import com.example.media.AssClipRect
+import com.example.media.AssVectorCommand
+import com.example.media.EvaluatedCueStyle
 import com.example.media.LoadedSubtitleTrack
 import com.example.media.SubtitleCue
 import com.example.media.SubtitleEngine
+import com.example.media.VideoViewportRect
 import com.example.ui.theme.subtitleFontFamilyFor
+import kotlin.math.pow
 import kotlin.math.roundToInt
 
 /**
- * Spatial ASS / SRT / VTT Subtitle Renderer.
- * Projects positioned board/sign cues (\pos, \move, \frz) accurately onto the active
- * rendered video rectangle (accounting for aspect ratio & cropping), groups non-positioned
- * cues into the 9-zone numpad grid (\an1..\an9) to eliminate congestion, and renders true
- * outline stroke borders + shadow + optional background box + Dual Subtitles.
+ * Full ASS / SRT / VTT Subtitle Renderer (Kuro v1.0003).
+ *
+ * Supports:
+ * - ASS Vector Drawing Paths (\p1..\p4: m, l, b, n, s) rendered onto Compose Canvas
+ * - Positioned signs/boards (\pos, \move, \frz, \fscx, \fscy) projected onto the active video rect
+ * - Animated tag transforms (\t(t1, t2, accel, ...)) & opacity fades (\fad / \fade)
+ * - Karaoke sweeps (\k, \kf, \ko, \K) with live dual-color progressive highlight
+ * - Rectangular clipping (\clip / \iclip)
+ * - 9-zone numpad alignment grid (\an1..\an9) + Dual Subtitle top track
  */
 @Composable
 fun SubtitleOverlay(
@@ -64,6 +80,7 @@ fun SubtitleOverlay(
     val density = LocalDensity.current
     val playResX = externalTrack?.playResX ?: 1920f
     val playResY = externalTrack?.playResY ?: 1080f
+    val adjustedMs = playbackPositionMs + styleConfig.syncOffsetMs
 
     BoxWithConstraints(modifier = modifier.fillMaxSize()) {
         val containerW = constraints.maxWidth.toFloat()
@@ -79,24 +96,42 @@ fun SubtitleOverlay(
         }
 
         val overrideMode = styleConfig.assOverrideMode
+        val vectorCues = remember(primaryCues, overrideMode) {
+            if (overrideMode == AssOverrideMode.OVERRIDE_ALL) {
+                emptyList()
+            } else {
+                primaryCues.filter { it.isVectorDrawing }
+            }
+        }
         val positionedCues = remember(primaryCues, overrideMode) {
             if (overrideMode == AssOverrideMode.OVERRIDE_ALL) {
                 emptyList()
             } else {
-                primaryCues.filter { it.isPositioned }
+                primaryCues.filter { it.isPositioned && !it.isVectorDrawing }
             }
         }
         val gridCues = remember(primaryCues, overrideMode) {
             if (overrideMode == AssOverrideMode.OVERRIDE_ALL) {
-                primaryCues
+                primaryCues.filterNot { it.isVectorDrawing }
             } else {
-                primaryCues.filterNot { it.isPositioned }
+                primaryCues.filter { !it.isPositioned && !it.isVectorDrawing }
             }
+        }
+
+        // 0. ASS Vector Drawing Paths (\p1..4) drawn onto Canvas in exact video viewport space
+        if (vectorCues.isNotEmpty()) {
+            AssVectorDrawingLayer(
+                cues = vectorCues,
+                playbackMs = adjustedMs,
+                playResX = playResX,
+                playResY = playResY,
+                viewport = viewport,
+                modifier = Modifier.fillMaxSize()
+            )
         }
 
         // 1. Positioned ASS board / sign cues projected directly onto the active video frame
         positionedCues.forEach { cue ->
-            val adjustedMs = playbackPositionMs + styleConfig.syncOffsetMs
             val point = SubtitleEngine.projectAssPoint(
                 cue = cue,
                 playbackMs = adjustedMs,
@@ -105,14 +140,22 @@ fun SubtitleOverlay(
                 viewport = viewport
             )
             if (point != null) {
-                AssPositionedCueBox(
-                    cue = cue,
-                    anchorX = point.xPx,
-                    anchorY = point.yPx,
-                    scaleY = point.scaleY,
-                    styleConfig = styleConfig,
-                    isSecondary = false
-                )
+                val dynamic = SubtitleEngine.evaluateDynamicStyle(cue, adjustedMs)
+                if (dynamic.alpha > 0.01f) {
+                    AssPositionedCueBox(
+                        cue = cue,
+                        dynamicStyle = dynamic,
+                        playbackMs = adjustedMs,
+                        anchorX = point.xPx,
+                        anchorY = point.yPx,
+                        scaleY = point.scaleY,
+                        playResX = playResX,
+                        playResY = playResY,
+                        viewport = viewport,
+                        styleConfig = styleConfig,
+                        isSecondary = false
+                    )
+                }
             }
         }
 
@@ -160,13 +203,27 @@ fun SubtitleOverlay(
                     verticalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
                     cuesInZone.forEach { cue ->
-                        StyledSubtitleText(
-                            cue = cue,
-                            styleConfig = styleConfig,
-                            textAlign = textAlign,
-                            assScaleY = null,
-                            isSecondary = false
-                        )
+                        val dynamic = SubtitleEngine.evaluateDynamicStyle(cue, adjustedMs)
+                        if (dynamic.alpha > 0.01f) {
+                            Box(
+                                modifier = Modifier.graphicsLayer {
+                                    alpha = dynamic.alpha
+                                    scaleX = dynamic.scaleX
+                                    scaleY = dynamic.scaleY
+                                    rotationZ = -dynamic.rotationZDeg
+                                }
+                            ) {
+                                StyledSubtitleText(
+                                    cue = cue,
+                                    dynamicStyle = dynamic,
+                                    playbackMs = adjustedMs,
+                                    styleConfig = styleConfig,
+                                    textAlign = textAlign,
+                                    assScaleY = null,
+                                    isSecondary = false
+                                )
+                            }
+                        }
                     }
                 }
             }
@@ -181,8 +238,11 @@ fun SubtitleOverlay(
                     verticalArrangement = Arrangement.spacedBy(2.dp)
                 ) {
                     secondaryCues.forEach { secCue ->
+                        val secDyn = SubtitleEngine.evaluateDynamicStyle(secCue, adjustedMs)
                         StyledSubtitleText(
                             cue = secCue,
+                            dynamicStyle = secDyn,
+                            playbackMs = adjustedMs,
                             styleConfig = styleConfig,
                             textAlign = TextAlign.Center,
                             assScaleY = null,
@@ -196,11 +256,125 @@ fun SubtitleOverlay(
 }
 
 @Composable
+private fun AssVectorDrawingLayer(
+    cues: List<SubtitleCue>,
+    playbackMs: Long,
+    playResX: Float,
+    playResY: Float,
+    viewport: VideoViewportRect,
+    modifier: Modifier = Modifier
+) {
+    val safeResX = if (playResX > 1f) playResX else 1920f
+    val safeResY = if (playResY > 1f) playResY else 1080f
+
+    Canvas(modifier = modifier) {
+        val sx = viewport.width / safeResX
+        val sy = viewport.height / safeResY
+
+        for (cue in cues) {
+            val drawing = cue.vectorDrawing ?: continue
+            val dynamic = SubtitleEngine.evaluateDynamicStyle(cue, playbackMs)
+            if (dynamic.alpha <= 0.01f) continue
+
+            val point = SubtitleEngine.projectAssPoint(cue, playbackMs, safeResX, safeResY, viewport)
+            val originX = point?.xPx ?: viewport.left
+            val originY = point?.yPx ?: viewport.top
+            val pDiv = 2.0.pow((drawing.scalePower - 1).coerceIn(0, 3)).toFloat()
+            val scaleX = (sx / pDiv) * dynamic.scaleX
+            val scaleY = (sy / pDiv) * dynamic.scaleY
+
+            val path = Path()
+            for (cmd in drawing.commands) {
+                when (cmd) {
+                    is AssVectorCommand.MoveTo -> {
+                        path.moveTo(originX + cmd.x * scaleX, originY + cmd.y * scaleY)
+                    }
+                    is AssVectorCommand.LineTo -> {
+                        path.lineTo(originX + cmd.x * scaleX, originY + cmd.y * scaleY)
+                    }
+                    is AssVectorCommand.CubicTo -> {
+                        path.cubicTo(
+                            originX + cmd.x1 * scaleX, originY + cmd.y1 * scaleY,
+                            originX + cmd.x2 * scaleX, originY + cmd.y2 * scaleY,
+                            originX + cmd.x3 * scaleX, originY + cmd.y3 * scaleY
+                        )
+                    }
+                }
+            }
+
+            val fillColor = (dynamic.primaryColor ?: Color.White).copy(
+                alpha = ((dynamic.primaryColor?.alpha ?: 1f) * dynamic.alpha).coerceIn(0f, 1f)
+            )
+            val strokeColor = (cue.outlineColor ?: Color.Black).copy(
+                alpha = ((cue.outlineColor?.alpha ?: 1f) * dynamic.alpha).coerceIn(0f, 1f)
+            )
+            val strokeWidth = ((dynamic.borderWidthAss ?: 0f) * sy).coerceIn(0f, 16f)
+
+            val clip = cue.clipRect
+            if (clip != null) {
+                val cLeft = viewport.left + clip.x1 * sx
+                val cTop = viewport.top + clip.y1 * sy
+                val cRight = viewport.left + clip.x2 * sx
+                val cBottom = viewport.top + clip.y2 * sy
+                clipRect(
+                    left = cLeft,
+                    top = cTop,
+                    right = cRight,
+                    bottom = cBottom,
+                    clipOp = if (clip.inverse) ClipOp.Difference else ClipOp.Intersect
+                ) {
+                    drawPath(path = path, color = fillColor)
+                    if (strokeWidth > 0.5f) {
+                        drawPath(path = path, color = strokeColor, style = Stroke(width = strokeWidth, join = StrokeJoin.Round))
+                    }
+                }
+            } else {
+                drawPath(path = path, color = fillColor)
+                if (strokeWidth > 0.5f) {
+                    drawPath(path = path, color = strokeColor, style = Stroke(width = strokeWidth, join = StrokeJoin.Round))
+                }
+            }
+        }
+    }
+}
+
+private fun Modifier.applyAssClipRect(
+    clipRect: AssClipRect?,
+    playResX: Float,
+    playResY: Float,
+    viewport: VideoViewportRect
+): Modifier {
+    if (clipRect == null) return this
+    val sx = viewport.width / playResX.coerceAtLeast(1f)
+    val sy = viewport.height / playResY.coerceAtLeast(1f)
+    val left = viewport.left + clipRect.x1 * sx
+    val top = viewport.top + clipRect.y1 * sy
+    val right = viewport.left + clipRect.x2 * sx
+    val bottom = viewport.top + clipRect.y2 * sy
+    return this.drawWithContent {
+        clipRect(
+            left = left,
+            top = top,
+            right = right,
+            bottom = bottom,
+            clipOp = if (clipRect.inverse) ClipOp.Difference else ClipOp.Intersect
+        ) {
+            this@drawWithContent.drawContent()
+        }
+    }
+}
+
+@Composable
 private fun AssPositionedCueBox(
     cue: SubtitleCue,
+    dynamicStyle: EvaluatedCueStyle,
+    playbackMs: Long,
     anchorX: Float,
     anchorY: Float,
     scaleY: Float,
+    playResX: Float,
+    playResY: Float,
+    viewport: VideoViewportRect,
     styleConfig: SubtitleStyleConfig,
     isSecondary: Boolean
 ) {
@@ -210,15 +384,20 @@ private fun AssPositionedCueBox(
         else -> TextAlign.Center
     }
     Layout(
+        modifier = Modifier.applyAssClipRect(cue.clipRect, playResX, playResY, viewport),
         content = {
             Box(
                 modifier = Modifier.graphicsLayer {
-                    rotationZ = -cue.rotationZDeg
-                    alpha = cue.alphaFactor
+                    rotationZ = -dynamicStyle.rotationZDeg
+                    alpha = dynamicStyle.alpha
+                    this.scaleX = dynamicStyle.scaleX
+                    this.scaleY = dynamicStyle.scaleY
                 }
             ) {
                 StyledSubtitleText(
                     cue = cue,
+                    dynamicStyle = dynamicStyle,
+                    playbackMs = playbackMs,
                     styleConfig = styleConfig,
                     textAlign = textAlign,
                     assScaleY = scaleY,
@@ -248,6 +427,15 @@ private fun AssPositionedCueBox(
 @Composable
 fun StyledSubtitleText(
     cue: SubtitleCue,
+    dynamicStyle: EvaluatedCueStyle = EvaluatedCueStyle(
+        alpha = cue.alphaFactor,
+        scaleX = 1f,
+        scaleY = 1f,
+        rotationZDeg = cue.rotationZDeg,
+        primaryColor = cue.inlineColor,
+        borderWidthAss = cue.borderWidthAss
+    ),
+    playbackMs: Long = cue.startMs,
     styleConfig: SubtitleStyleConfig,
     textAlign: TextAlign,
     assScaleY: Float?,
@@ -258,7 +446,7 @@ fun StyledSubtitleText(
     val fontFamily = subtitleFontFamilyFor(styleConfig.fontOption)
 
     val effectiveFontSp = remember(cue.fontSizeAss, assScaleY, styleConfig.fontSizeSp, overrideMode, isSecondary) {
-        val base = when {
+        when {
             isSecondary -> (styleConfig.fontSizeSp * 0.84f).coerceIn(12f, 32f)
             overrideMode == AssOverrideMode.RESPECT_ASS && cue.fontSizeAss != null && assScaleY != null -> {
                 val pxSize = cue.fontSizeAss * assScaleY * 0.82f
@@ -266,16 +454,15 @@ fun StyledSubtitleText(
             }
             else -> styleConfig.fontSizeSp
         }
-        base
     }
 
-    val textColor = remember(cue.inlineColor, styleConfig.textColorArgb, overrideMode, isSecondary) {
-        when {
-            isSecondary -> Color(0xFFCCFFEE).copy(alpha = 0.94f)
-            overrideMode == AssOverrideMode.RESPECT_ASS && cue.inlineColor != null -> cue.inlineColor
-            else -> Color(styleConfig.textColorArgb)
-        }
+    val textColor = when {
+        isSecondary -> Color(0xFFCCFFEE).copy(alpha = 0.94f)
+        overrideMode == AssOverrideMode.RESPECT_ASS && dynamicStyle.primaryColor != null -> dynamicStyle.primaryColor
+        else -> Color(styleConfig.textColorArgb)
     }
+
+    val karaokeSecondaryColor = cue.secondaryColor ?: Color(0xFFCCFFEE).copy(alpha = 0.55f)
 
     val outlineColor = remember(cue.outlineColor, styleConfig.outlineColorArgb, overrideMode) {
         if (overrideMode == AssOverrideMode.RESPECT_ASS && cue.outlineColor != null) {
@@ -286,8 +473,8 @@ fun StyledSubtitleText(
     }
 
     val outlineWidthPx = with(density) {
-        val dpVal = if (overrideMode == AssOverrideMode.RESPECT_ASS && cue.borderWidthAss != null && assScaleY != null) {
-            (cue.borderWidthAss * assScaleY).coerceIn(0f, 10f)
+        val dpVal = if (overrideMode == AssOverrideMode.RESPECT_ASS && dynamicStyle.borderWidthAss != null && assScaleY != null) {
+            (dynamicStyle.borderWidthAss * assScaleY).coerceIn(0f, 10f)
         } else {
             styleConfig.outlineWidthDp
         }
@@ -337,6 +524,41 @@ fun StyledSubtitleText(
         textDecoration = decoration
     )
 
+    // Build karaoke annotated string if cue contains \k/\kf/\ko/\K syllables
+    val karaokeAnnotated = if (cue.hasKaraoke && overrideMode != AssOverrideMode.OVERRIDE_ALL) {
+        val elapsedMs = (playbackMs - cue.startMs).coerceAtLeast(0L)
+        buildAnnotatedString {
+            for (syl in cue.karaokeSyllables) {
+                val sylEnd = syl.startOffsetMs + syl.durationMs
+                val ratio = when {
+                    elapsedMs >= sylEnd -> 1f
+                    elapsedMs <= syl.startOffsetMs -> 0f
+                    syl.isSweep -> ((elapsedMs - syl.startOffsetMs).toFloat() / syl.durationMs.coerceAtLeast(1L).toFloat())
+                    else -> 1f
+                }
+                val startIdx = length
+                append(syl.text)
+                val endIdx = length
+                if (ratio >= 0.99f) {
+                    addStyle(SpanStyle(color = textColor), startIdx, endIdx)
+                } else if (ratio <= 0.01f) {
+                    addStyle(SpanStyle(color = karaokeSecondaryColor), startIdx, endIdx)
+                } else {
+                    val splitChar = (startIdx + ((endIdx - startIdx) * ratio).roundToInt())
+                        .coerceIn(startIdx, endIdx)
+                    if (splitChar > startIdx) {
+                        addStyle(SpanStyle(color = textColor), startIdx, splitChar)
+                    }
+                    if (splitChar < endIdx) {
+                        addStyle(SpanStyle(color = karaokeSecondaryColor), splitChar, endIdx)
+                    }
+                }
+            }
+        }
+    } else {
+        null
+    }
+
     Box(
         modifier = Modifier
             .clip(RoundedCornerShape(8.dp))
@@ -368,22 +590,30 @@ fun StyledSubtitleText(
                 )
             )
         }
-        // Pass 2: Crisp Foreground Fill
-        Text(
-            text = cue.text,
-            style = baseStyle.copy(
-                color = textColor,
-                shadow = if ((!styleConfig.outlineEnabled || outlineWidthPx <= 0.5f) && shadowDepthPx > 0.5f) {
-                    androidx.compose.ui.graphics.Shadow(
-                        color = Color.Black.copy(alpha = styleConfig.shadowOpacity.coerceIn(0f, 1f)),
-                        offset = Offset(shadowDepthPx, shadowDepthPx),
-                        blurRadius = shadowDepthPx * 1.4f
-                    )
-                } else {
-                    null
-                }
+        // Pass 2: Crisp Foreground Fill (with Karaoke highlight sweep when active)
+        val fgShadow = if ((!styleConfig.outlineEnabled || outlineWidthPx <= 0.5f) && shadowDepthPx > 0.5f) {
+            androidx.compose.ui.graphics.Shadow(
+                color = Color.Black.copy(alpha = styleConfig.shadowOpacity.coerceIn(0f, 1f)),
+                offset = Offset(shadowDepthPx, shadowDepthPx),
+                blurRadius = shadowDepthPx * 1.4f
             )
-        )
+        } else {
+            null
+        }
+        if (karaokeAnnotated != null) {
+            Text(
+                text = karaokeAnnotated,
+                style = baseStyle.copy(shadow = fgShadow)
+            )
+        } else {
+            Text(
+                text = cue.text,
+                style = baseStyle.copy(
+                    color = textColor,
+                    shadow = fgShadow
+                )
+            )
+        }
     }
 }
 
@@ -400,10 +630,6 @@ private fun numpadToComposeAlignment(an: Int): Alignment = when (an) {
     else -> Alignment.BottomCenter
 }
 
-/**
- * Interactive mini-theater preview box used inside Subtitle Studio and Setup Wizard
- * showing BOTH a positioned ASS sign ("Episode 04 — Station Sign") and bottom dialogue live.
- */
 @Composable
 fun SubtitleLivePreviewBox(
     styleConfig: SubtitleStyleConfig,

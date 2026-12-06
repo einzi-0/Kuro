@@ -1,16 +1,21 @@
 package com.example.media
 
 import android.content.Context
+import android.media.audiofx.BassBoost
+import android.media.audiofx.DynamicsProcessing
 import android.media.audiofx.Equalizer
 import android.media.audiofx.LoudnessEnhancer
+import android.media.audiofx.Virtualizer
 import android.media.audiofx.Visualizer
 import android.net.Uri
+import android.os.Build
 import android.util.Log
 import androidx.annotation.OptIn
 import androidx.compose.runtime.Immutable
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
+import androidx.media3.common.MediaMetadata
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.TrackSelectionOverride
@@ -29,6 +34,7 @@ import androidx.media3.exoplayer.SeekParameters
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.exoplayer.upstream.DefaultLoadErrorHandlingPolicy
 import androidx.media3.exoplayer.upstream.LoadErrorHandlingPolicy
+import com.example.data.model.AudioDspConfig
 import com.example.data.model.AudioEqPreset
 import com.example.data.model.ServerConfig
 import com.example.data.model.TranscodeProfile
@@ -106,20 +112,12 @@ data class PlayerUiSnapshot(
     val loopPointBMs: Long? = null,
     val sleepTimerRemainingMs: Long = 0L,
     val eqPreset: AudioEqPreset = AudioEqPreset.FLAT,
+    val audioDsp: AudioDspConfig = AudioDspConfig(),
     val volumeBoostPercent: Int = 100,
     val audioDelayMs: Long = 0L,
     val telemetry: PlayerTelemetry = PlayerTelemetry()
 )
 
-/**
- * Manages Jetpack Media3 ExoPlayer for Kuro v1.0002 with:
- * - Decoupled 120fps `audioEnergyFlow` so glow & spectrum animations never trigger root UI recomposition
- * - Direct S3 / Cloudflare R2 presigned streaming + `kuror2://` seamless URL renewal
- * - AES-256-GCM Encrypted Offline Vault playback (`kurovault://`)
- * - Hardware Multi-Band Equalizer + LoudnessEnhancer Night Boost (100%..200%)
- * - Precision A-B Loop Repeat, Frame-by-Frame Stepping, and Sleep Timer with 5s Audio Fade-Out
- * - Live Codec/FPS/Bitrate/Buffer Telemetry ("Stats for Nerds")
- */
 @OptIn(UnstableApi::class)
 class KuroPlayerController(
     private val context: Context,
@@ -140,6 +138,9 @@ class KuroPlayerController(
     private var visualizer: Visualizer? = null
     private var equalizer: Equalizer? = null
     private var loudnessEnhancer: LoudnessEnhancer? = null
+    private var bassBoost: BassBoost? = null
+    private var virtualizer: Virtualizer? = null
+    private var dynamicsProcessing: DynamicsProcessing? = null
     private var tickerJob: Job? = null
     private var r2RefreshJob: Job? = null
     private var sleepTimerJob: Job? = null
@@ -150,6 +151,7 @@ class KuroPlayerController(
     private var pulsePhase = 0f
     private var currentEqPreset: AudioEqPreset = AudioEqPreset.FLAT
     private var currentBoostPercent: Int = 100
+    private var currentDspConfig: AudioDspConfig = AudioDspConfig()
 
     fun getOrCreatePlayer(): ExoPlayer {
         player?.let { return it }
@@ -214,7 +216,7 @@ class KuroPlayerController(
             .build()
 
         val httpFactory = OkHttpDataSource.Factory(okHttp)
-            .setUserAgent("KuroPlayer/1.0002 (Android; Media3)")
+            .setUserAgent("KuroPlayer/1.0003 (Android; Media3)")
         val defaultFactory = DefaultDataSource.Factory(context, httpFactory)
         val vaultFactory = vaultRepository.createDataSourceFactory()
         val r2ResolvingFactory = r2PlaybackUrlResolver?.let { resolver ->
@@ -406,6 +408,7 @@ class KuroPlayerController(
         })
 
         player = exo
+        KuroMediaSessionBridge.registerPlayer(exo)
         startTicker()
         return exo
     }
@@ -478,13 +481,52 @@ class KuroPlayerController(
 
         val exo = getOrCreatePlayer()
         exo.volume = 1f
-        val mediaItem = MediaItem.fromUri(Uri.parse(resolvedUrl))
+        val metadata = MediaMetadata.Builder()
+            .setTitle(title.ifBlank { "Kuro Media" })
+            .setArtist("Kuro Theater")
+            .apply {
+                if (coverUrl.startsWith("http://") || coverUrl.startsWith("https://")) {
+                    setArtworkUri(Uri.parse(coverUrl))
+                }
+            }
+            .build()
+        val mediaItem = MediaItem.Builder()
+            .setUri(Uri.parse(resolvedUrl))
+            .setMediaMetadata(metadata)
+            .build()
         exo.setMediaItem(mediaItem)
         exo.prepare()
         if (startPositionMs > 0L) {
             exo.seekTo(startPositionMs)
         }
         exo.playWhenReady = autoPlay
+        KuroMediaSessionBridge.startServiceIfNeeded(context)
+    }
+
+    /**
+     * Cleanly stops playback, releases active media item, and hides the mini-player pill.
+     */
+    fun stopAndClear() {
+        r2RefreshJob?.cancel()
+        sleepTimerJob?.cancel()
+        player?.stop()
+        player?.clearMediaItems()
+        KuroMediaSessionBridge.stopServiceIfRunning(context)
+        _state.value = _state.value.copy(
+            mediaId = "",
+            title = "",
+            sourceUrl = "",
+            coverUrl = "",
+            isPlaying = false,
+            isBuffering = false,
+            positionMs = 0L,
+            durationMs = 0L,
+            embeddedSubtitleText = "",
+            errorMessage = null,
+            loopPointAMs = null,
+            loopPointBMs = null,
+            sleepTimerRemainingMs = 0L
+        )
     }
 
     fun retryPlayback() {
@@ -557,6 +599,12 @@ class KuroPlayerController(
     fun setAudioDelayMs(delayMs: Long) {
         val clamped = delayMs.coerceIn(-5000L, 5000L)
         _state.value = _state.value.copy(audioDelayMs = clamped)
+    }
+
+    fun setAudioDspConfig(config: AudioDspConfig) {
+        currentDspConfig = config
+        _state.value = _state.value.copy(audioDsp = config)
+        applyDspToHardware(config)
     }
 
     // ─── A-B Loop Repeat ───
@@ -704,6 +752,34 @@ class KuroPlayerController(
                 applyLoudnessBoostToHardware(currentBoostPercent)
             }
         }
+        // BassBoost Hardware DSP
+        if (bassBoost == null) {
+            runCatching {
+                bassBoost = BassBoost(0, audioSessionId)
+            }
+        }
+        // Spatial Virtualizer Hardware DSP
+        if (virtualizer == null) {
+            runCatching {
+                @Suppress("DEPRECATION")
+                virtualizer = Virtualizer(0, audioSessionId)
+            }
+        }
+        // API 28+ DynamicsProcessing (Night Compressor & Loudness Normalizer)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P && dynamicsProcessing == null) {
+            runCatching {
+                val cfg = DynamicsProcessing.Config.Builder(
+                    DynamicsProcessing.VARIANT_FAVOR_FREQUENCY_RESOLUTION,
+                    2,
+                    true, 1,
+                    true, 1,
+                    true, 1,
+                    true
+                ).build()
+                dynamicsProcessing = DynamicsProcessing(0, audioSessionId, cfg)
+            }
+        }
+        applyDspToHardware(currentDspConfig)
         // Rhythm Visualizer (isolated to _audioEnergyFlow)
         if (!lowEndMode && visualizer == null) {
             runCatching {
@@ -734,6 +810,43 @@ class KuroPlayerController(
         }
     }
 
+    private fun applyDspToHardware(config: AudioDspConfig) {
+        runCatching {
+            bassBoost?.let { bb ->
+                val strength = config.bassBoostStrength.coerceIn(0, 1000).toShort()
+                bb.setStrength(strength)
+                bb.enabled = strength > 0
+            }
+        }
+        runCatching {
+            virtualizer?.let { virt ->
+                val strength = config.virtualizerStrength.coerceIn(0, 1000).toShort()
+                @Suppress("DEPRECATION")
+                virt.setStrength(strength)
+                virt.enabled = strength > 0
+            }
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            runCatching {
+                dynamicsProcessing?.let { dp ->
+                    val active = config.nightCompressorEnabled || config.loudnessNormalizerEnabled
+                    val limiter = DynamicsProcessing.Limiter(
+                        true,
+                        active,
+                        0,
+                        4.0f,   // attack ms
+                        80.0f,  // release ms
+                        if (config.nightCompressorEnabled) 6.0f else 2.5f, // compression ratio
+                        if (config.nightCompressorEnabled) -18.0f else -8.0f, // threshold dB
+                        if (config.loudnessNormalizerEnabled) 5.5f else 0.0f  // post-gain dB
+                    )
+                    dp.setLimiterAllChannelsTo(limiter)
+                    dp.enabled = active
+                }
+            }
+        }
+    }
+
     private fun applyEqPresetToHardware(preset: AudioEqPreset) {
         val eq = equalizer ?: return
         runCatching {
@@ -757,7 +870,6 @@ class KuroPlayerController(
                 enhancer.setTargetGain(0)
                 enhancer.enabled = false
             } else {
-                // Up to +1200 mB (+12 dB) clean software boost for quiet anime/cinema tracks
                 enhancer.setTargetGain(extra * 12)
                 enhancer.enabled = true
             }
@@ -780,6 +892,23 @@ class KuroPlayerController(
             loudnessEnhancer?.release()
         }
         loudnessEnhancer = null
+        runCatching {
+            bassBoost?.enabled = false
+            bassBoost?.release()
+        }
+        bassBoost = null
+        runCatching {
+            virtualizer?.enabled = false
+            virtualizer?.release()
+        }
+        virtualizer = null
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            runCatching {
+                dynamicsProcessing?.enabled = false
+                dynamicsProcessing?.release()
+            }
+        }
+        dynamicsProcessing = null
     }
 
     private fun startTicker() {

@@ -207,6 +207,58 @@ service cloud.firestore {
              isValidTimestamp(data.updatedAt);
     }
 
+    function isValidQueueItem(data) {
+      return data.keys().hasAll([
+               'title', 'mediaUrl', 'coverUrl', 'proposedByUid', 'proposedByName',
+               'voterUids', 'voteCount', 'played', 'memberUids', 'createdAt'
+             ]) &&
+             data.keys().hasOnly([
+               'title', 'mediaUrl', 'coverUrl', 'proposedByUid', 'proposedByName',
+               'voterUids', 'voteCount', 'played', 'memberUids', 'createdAt'
+             ]) &&
+             data.title is string && data.title.size() >= 1 && data.title.size() <= 200 &&
+             data.mediaUrl is string && data.mediaUrl.size() >= 1 && data.mediaUrl.size() <= 4096 &&
+             !data.mediaUrl.matches('^(content|file)://.*') &&
+             data.coverUrl is string && data.coverUrl.size() <= 1024 &&
+             isValidProfileId(data.proposedByUid) &&
+             data.proposedByName is string && data.proposedByName.size() >= 1 && data.proposedByName.size() <= 80 &&
+             data.voterUids is list && data.voterUids.size() <= 20 &&
+             data.voteCount is int && data.voteCount == data.voterUids.size() &&
+             data.played is bool &&
+             data.memberUids is list && data.memberUids.size() >= 1 && data.memberUids.size() <= 20 &&
+             isValidTimestamp(data.createdAt);
+    }
+
+    function isValidDanmaku(data) {
+      return data.keys().hasAll([
+               'mediaKey', 'senderUid', 'senderName', 'text', 'timeMs',
+               'colorArgb', 'mode', 'memberUids', 'createdAt'
+             ]) &&
+             data.keys().hasOnly([
+               'mediaKey', 'senderUid', 'senderName', 'text', 'timeMs',
+               'colorArgb', 'mode', 'memberUids', 'createdAt'
+             ]) &&
+             data.mediaKey is string && data.mediaKey.size() <= 160 &&
+             isValidProfileId(data.senderUid) &&
+             data.senderName is string && data.senderName.size() >= 1 && data.senderName.size() <= 80 &&
+             data.text is string && data.text.size() >= 1 && data.text.size() <= 140 &&
+             data.timeMs is int && data.timeMs >= 0 && data.timeMs <= 86400000 &&
+             data.colorArgb is int &&
+             data.mode in ['SCROLL', 'TOP', 'BOTTOM'] &&
+             data.memberUids is list && data.memberUids.size() >= 1 && data.memberUids.size() <= 20 &&
+             data.senderUid in data.memberUids &&
+             isValidTimestamp(data.createdAt);
+    }
+
+    function isValidClockPing(data, actorUid) {
+      return data.keys().hasAll(['userId', 'seq', 'pingedAt']) &&
+             data.keys().hasOnly(['userId', 'seq', 'pingedAt']) &&
+             isValidProfileId(actorUid) &&
+             data.userId == actorUid &&
+             data.seq is int && data.seq >= 0 && data.seq <= 1000 &&
+             isValidTimestamp(data.pingedAt);
+    }
+
     // --- LEGACY /users COLLECTION: LOCKED DOWN (Personal data is strictly local-first in Room) ---
     match /users/{userId} {
       allow read, write: if isOwner(userId) && isValidId(userId);
@@ -322,6 +374,72 @@ service cloud.firestore {
         allow delete: if isValidId(roomId) && isValidProfileId(participantUid) &&
                          exists(/databases/$(database)/documents/rooms/$(roomId)) &&
                          participantUid in get(/databases/$(database)/documents/rooms/$(roomId)).data.memberUids;
+      }
+
+      // Watch Party v2: Collaborative Queue & Live Episode Voting
+      match /queue/{itemId} {
+        allow get: if isValidId(roomId) && isValidId(itemId) &&
+                      exists(/databases/$(database)/documents/rooms/$(roomId)) &&
+                      get(/databases/$(database)/documents/rooms/$(roomId)).data.status == 'ACTIVE';
+        allow list: if isValidId(roomId) &&
+                       exists(/databases/$(database)/documents/rooms/$(roomId)) &&
+                       get(/databases/$(database)/documents/rooms/$(roomId)).data.status == 'ACTIVE';
+
+        allow create: if isValidId(roomId) && isValidId(itemId) &&
+                         isValidQueueItem(incoming()) &&
+                         exists(/databases/$(database)/documents/rooms/$(roomId)) &&
+                         get(/databases/$(database)/documents/rooms/$(roomId)).data.status == 'ACTIVE' &&
+                         incoming().proposedByUid in get(/databases/$(database)/documents/rooms/$(roomId)).data.memberUids;
+
+        allow update: if isValidId(roomId) && isValidId(itemId) &&
+                         isValidQueueItem(incoming()) &&
+                         incoming().proposedByUid == existing().proposedByUid &&
+                         incoming().mediaUrl == existing().mediaUrl &&
+                         incoming().createdAt == existing().createdAt &&
+                         exists(/databases/$(database)/documents/rooms/$(roomId)) &&
+                         get(/databases/$(database)/documents/rooms/$(roomId)).data.status == 'ACTIVE' &&
+                         incoming().diff(existing()).affectedKeys().hasOnly(['voterUids', 'voteCount', 'played']);
+
+        allow delete: if isValidId(roomId) && isValidId(itemId) &&
+                         exists(/databases/$(database)/documents/rooms/$(roomId)) &&
+                         get(/databases/$(database)/documents/rooms/$(roomId)).data.status == 'ACTIVE';
+      }
+
+      // Watch Party v2: Timed Danmaku Bullet Comments
+      match /danmaku/{commentId} {
+        allow get: if isValidId(roomId) && isValidId(commentId) &&
+                      exists(/databases/$(database)/documents/rooms/$(roomId)) &&
+                      get(/databases/$(database)/documents/rooms/$(roomId)).data.status == 'ACTIVE';
+        allow list: if isValidId(roomId) &&
+                       exists(/databases/$(database)/documents/rooms/$(roomId)) &&
+                       get(/databases/$(database)/documents/rooms/$(roomId)).data.status == 'ACTIVE';
+
+        allow create: if isValidId(roomId) && isValidId(commentId) &&
+                         isValidDanmaku(incoming()) &&
+                         exists(/databases/$(database)/documents/rooms/$(roomId)) &&
+                         get(/databases/$(database)/documents/rooms/$(roomId)).data.status == 'ACTIVE' &&
+                         incoming().senderUid in get(/databases/$(database)/documents/rooms/$(roomId)).data.memberUids;
+
+        allow update: if false;
+        allow delete: if false;
+      }
+
+      // Watch Party v2: NTP-Style Server Timestamp Clock Calibration Pings
+      match /clockPings/{actorUid} {
+        allow get: if isValidId(roomId) && isValidProfileId(actorUid) &&
+                      exists(/databases/$(database)/documents/rooms/$(roomId)) &&
+                      get(/databases/$(database)/documents/rooms/$(roomId)).data.status == 'ACTIVE';
+        allow list: if false;
+
+        allow create, update: if isValidId(roomId) &&
+                                 isValidClockPing(incoming(), actorUid) &&
+                                 exists(/databases/$(database)/documents/rooms/$(roomId)) &&
+                                 get(/databases/$(database)/documents/rooms/$(roomId)).data.status == 'ACTIVE' &&
+                                 actorUid in get(/databases/$(database)/documents/rooms/$(roomId)).data.memberUids;
+
+        allow delete: if isValidId(roomId) && isValidProfileId(actorUid) &&
+                         exists(/databases/$(database)/documents/rooms/$(roomId)) &&
+                         actorUid in get(/databases/$(database)/documents/rooms/$(roomId)).data.memberUids;
       }
     }
   }

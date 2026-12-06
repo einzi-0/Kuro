@@ -422,3 +422,139 @@ test("Direct Playback Sync: fingerprint binding, participant readiness, and host
     })
   );
 });
+
+// --- 5. WATCH PARTY v2: COLLABORATIVE QUEUE, DANMAKU & NTP CLOCK PINGS ---
+
+test("Watch Party v2: queue voting, timed Danmaku, and NTP clockPings rules enforcement", async () => {
+  const db = testEnv.unauthenticatedContext().firestore();
+  const created = pastTime(8000);
+  const roomCode = "V3SYNC";
+
+  await assertSucceeds(
+    db.collection("rooms").doc(roomCode).set({
+      hostUid: HOST_ID,
+      hostName: "@kuro_host",
+      roomCode: roomCode,
+      title: "Kuro v1.0003 Premiere",
+      mode: "CINEMA",
+      status: "ACTIVE",
+      mediaUrl: "https://cdn.example.com/ep01.mkv",
+      mediaTitle: "Ep 01",
+      coverUrl: "",
+      playing: true,
+      positionMs: 10000,
+      playbackSpeed: 1.0,
+      syncVersion: 0,
+      lastSyncedByUid: HOST_ID,
+      e2eeSaltB64: "c2FsdDEyMzQ1Njc4OTAxMg==",
+      memberUids: [HOST_ID],
+      createdAt: created,
+      updatedAt: created,
+    })
+  );
+
+  // Viewer joins
+  await assertSucceeds(
+    db.collection("rooms").doc(roomCode).update({
+      memberUids: [HOST_ID, VIEWER_ID],
+      updatedAt: pastTime(6000),
+    })
+  );
+
+  // 1. Collaborative Queue: propose, vote, reject content:// URLs & outsiders
+  const qRef = db.collection("rooms").doc(roomCode).collection("queue").doc("q_ep02");
+  await assertFails(
+    db.collection("rooms").doc(roomCode).collection("queue").doc("q_bad").set({
+      title: "Bad Local",
+      mediaUrl: "content://media/external/video/99",
+      coverUrl: "",
+      proposedByUid: HOST_ID,
+      proposedByName: "@kuro_host",
+      voterUids: [HOST_ID],
+      voteCount: 1,
+      played: false,
+      memberUids: [HOST_ID, VIEWER_ID],
+      createdAt: pastTime(5000),
+    })
+  );
+  await assertSucceeds(
+    qRef.set({
+      title: "Episode 02 — Next Up",
+      mediaUrl: "https://cdn.example.com/ep02.mkv",
+      coverUrl: "",
+      proposedByUid: VIEWER_ID,
+      proposedByName: "@kuro_viewer",
+      voterUids: [VIEWER_ID],
+      voteCount: 1,
+      played: false,
+      memberUids: [HOST_ID, VIEWER_ID],
+      createdAt: pastTime(5000),
+    })
+  );
+  // Host upvotes -> voteCount must equal voterUids.size()
+  await assertSucceeds(
+    qRef.update({
+      voterUids: [VIEWER_ID, HOST_ID],
+      voteCount: 2,
+    })
+  );
+  // Tampered voteCount rejected
+  await assertFails(
+    qRef.update({
+      voterUids: [VIEWER_ID, HOST_ID],
+      voteCount: 99,
+    })
+  );
+  await assertSucceeds(db.collection("rooms").doc(roomCode).collection("queue").get());
+
+  // 2. Danmaku bullet comments: member can post, outsider denied, updates immutable
+  const dmRef = db.collection("rooms").doc(roomCode).collection("danmaku").doc("dm_1");
+  await assertSucceeds(
+    dmRef.set({
+      mediaKey: "ep01",
+      senderUid: VIEWER_ID,
+      senderName: "@kuro_viewer",
+      text: "This animation is insane!!",
+      timeMs: 42500,
+      colorArgb: 0xFFCCFFEE,
+      mode: "SCROLL",
+      memberUids: [HOST_ID, VIEWER_ID],
+      createdAt: pastTime(4000),
+    })
+  );
+  await assertFails(
+    db.collection("rooms").doc(roomCode).collection("danmaku").doc("dm_eve").set({
+      mediaKey: "ep01",
+      senderUid: OUTSIDER_ID,
+      senderName: "Eve",
+      text: "Intruder",
+      timeMs: 42500,
+      colorArgb: 0xFFFFFFFF,
+      mode: "SCROLL",
+      memberUids: [OUTSIDER_ID],
+      createdAt: pastTime(4000),
+    })
+  );
+  await assertFails(dmRef.update({ text: "Edited" }));
+  await assertSucceeds(db.collection("rooms").doc(roomCode).collection("danmaku").get());
+
+  // 3. NTP Clock Pings: member can echo ping, list is denied, outsider denied
+  const pingRef = db.collection("rooms").doc(roomCode).collection("clockPings").doc(VIEWER_ID);
+  await assertSucceeds(
+    pingRef.set({
+      userId: VIEWER_ID,
+      seq: 1,
+      pingedAt: pastTime(3000),
+    })
+  );
+  await assertSucceeds(pingRef.get());
+  await assertFails(db.collection("rooms").doc(roomCode).collection("clockPings").get());
+  await assertFails(
+    db.collection("rooms").doc(roomCode).collection("clockPings").doc(OUTSIDER_ID).set({
+      userId: OUTSIDER_ID,
+      seq: 1,
+      pingedAt: pastTime(2500),
+    })
+  );
+});
+

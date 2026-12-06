@@ -69,22 +69,32 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.data.model.AssOverrideMode
+import com.example.data.model.AudioDspConfig
 import com.example.data.model.AudioEqPreset
+import com.example.data.model.ChapterType
+import com.example.data.model.DanmakuConfig
+import com.example.data.model.DanmakuMode
 import com.example.data.model.DecryptedChatMessage
+import com.example.data.model.LrcLine
 import com.example.data.model.MediaBookmark
+import com.example.data.model.MediaChapter
+import com.example.data.model.NtpSyncMetrics
 import com.example.data.model.SubtitleFontOption
 import com.example.data.model.SubtitleStyleConfig
 import com.example.data.model.TranscodeProfile
 import com.example.data.model.VideoAspectMode
 import com.example.data.model.VideoColorGrade
+import com.example.data.model.VideoLutPreset
+import com.example.data.model.WatchPartyQueueItem
 import com.example.media.LoadedSubtitleTrack
+import com.example.media.LrcLyricsEngine
 import com.example.media.PlayerUiSnapshot
 
 enum class PlayerPanelType(val title: String) {
-    SUBTITLES("Subtitle Studio"),
-    AUDIO("Audio & Sleep"),
-    VIDEO("Video & Tools"),
-    CHAT("Party Chat")
+    SUBTITLES("Subtitle & Danmaku"),
+    AUDIO("Audio DSP & Lyrics"),
+    VIDEO("Video, LUTs & Chapters"),
+    CHAT("Party Chat & Queue")
 }
 
 val SubtitleColorSwatches: List<Pair<String, Long>> = listOf(
@@ -201,6 +211,7 @@ fun PlayerInspectorHost(
 fun SubtitleStudioPanelContent(
     playerState: PlayerUiSnapshot,
     styleConfig: SubtitleStyleConfig,
+    danmakuConfig: DanmakuConfig,
     externalTrack: LoadedSubtitleTrack?,
     secondaryTrack: LoadedSubtitleTrack?,
     onToggleSubtitles: (Boolean) -> Unit,
@@ -210,6 +221,8 @@ fun SubtitleStudioPanelContent(
     onPickSecondaryExternal: () -> Unit,
     onClearSecondaryExternal: () -> Unit,
     onUpdateStyle: (SubtitleStyleConfig) -> Unit,
+    onUpdateDanmakuConfig: (DanmakuConfig) -> Unit,
+    onSendDanmaku: (String, Long, DanmakuMode) -> Unit,
     onAutoSync: () -> Unit
 ) {
     // Live Mini Preview
@@ -428,16 +441,88 @@ fun SubtitleStudioPanelContent(
             Button(onClick = onAutoSync) { Text("Auto") }
         }
     }
+
+    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+
+    // Danmaku Bullet Comments Studio
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween
+    ) {
+        Column(modifier = Modifier.weight(1f)) {
+            Text("Danmaku Bullet Comments", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
+            Text("Timed 120fps scrolling comments over video", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        Switch(
+            checked = danmakuConfig.enabled,
+            onCheckedChange = { onUpdateDanmakuConfig(danmakuConfig.copy(enabled = it)) },
+            modifier = Modifier.testTag("danmaku_enabled_switch")
+        )
+    }
+    if (danmakuConfig.enabled) {
+        LabeledSlider(
+            label = "Danmaku Opacity",
+            valueText = "${(danmakuConfig.opacity * 100).toInt()}%",
+            value = danmakuConfig.opacity,
+            range = 0.25f..1.0f,
+            onValueChange = { onUpdateDanmakuConfig(danmakuConfig.copy(opacity = it)) }
+        )
+        LabeledSlider(
+            label = "Scroll Speed",
+            valueText = "${String.format("%.1f", danmakuConfig.speedMultiplier)}x",
+            value = danmakuConfig.speedMultiplier,
+            range = 0.6f..1.8f,
+            onValueChange = { onUpdateDanmakuConfig(danmakuConfig.copy(speedMultiplier = it)) }
+        )
+        var danmakuDraft by remember { mutableStateOf("") }
+        var selectedMode by remember { mutableStateOf(DanmakuMode.SCROLL) }
+        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            DanmakuMode.entries.forEach { m ->
+                FilterChip(
+                    selected = selectedMode == m,
+                    onClick = { selectedMode = m },
+                    label = { Text(m.label) }
+                )
+            }
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+            OutlinedTextField(
+                value = danmakuDraft,
+                onValueChange = { danmakuDraft = it.take(120) },
+                placeholder = { Text("Fire timed bullet comment…") },
+                singleLine = true,
+                modifier = Modifier.weight(1f).testTag("danmaku_input")
+            )
+            IconButton(
+                onClick = {
+                    if (danmakuDraft.isNotBlank()) {
+                        onSendDanmaku(danmakuDraft.trim(), 0xFFCCFFEE, selectedMode)
+                        danmakuDraft = ""
+                    }
+                },
+                modifier = Modifier.testTag("danmaku_send_button")
+            ) {
+                Icon(Icons.AutoMirrored.Rounded.Send, contentDescription = "Send Danmaku", tint = MaterialTheme.colorScheme.primary)
+            }
+        }
+    }
 }
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun AudioStudioPanelContent(
     playerState: PlayerUiSnapshot,
+    audioDsp: AudioDspConfig,
+    lrcLines: List<LrcLine>,
     onSelectAudioTrack: (Int, Int) -> Unit,
     onSelectEqPreset: (AudioEqPreset) -> Unit,
     onSetVolumeBoost: (Int) -> Unit,
     onSetAudioDelay: (Long) -> Unit,
+    onUpdateAudioDsp: (AudioDspConfig) -> Unit,
+    onPickLrcFile: () -> Unit,
+    onClearLrc: () -> Unit,
+    onSeekTo: (Long) -> Unit,
     onStartSleepTimer: (Int) -> Unit,
     onSelectTranscode: (TranscodeProfile) -> Unit
 ) {
@@ -532,6 +617,100 @@ fun AudioStudioPanelContent(
             )
         }
     }
+
+    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+
+    // Pro Hardware Audio DSP (BassBoost, Virtualizer, Night Compressor & Limiter)
+    Text("Pro Hardware Audio DSP", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
+    LabeledSlider(
+        label = "Bass Boost",
+        valueText = "${audioDsp.bassBoostStrength / 10}%",
+        value = audioDsp.bassBoostStrength.toFloat(),
+        range = 0f..1000f,
+        onValueChange = { onUpdateAudioDsp(audioDsp.copy(bassBoostStrength = it.toInt())) }
+    )
+    LabeledSlider(
+        label = "Spatial Virtualizer",
+        valueText = "${audioDsp.virtualizerStrength / 10}%",
+        value = audioDsp.virtualizerStrength.toFloat(),
+        range = 0f..1000f,
+        onValueChange = { onUpdateAudioDsp(audioDsp.copy(virtualizerStrength = it.toInt())) }
+    )
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween
+    ) {
+        Column(modifier = Modifier.weight(1f)) {
+            Text("Night Dynamic Compressor", style = MaterialTheme.typography.labelLarge)
+            Text("Tames loud explosions, clarifies whispers (API 28+)", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        Switch(
+            checked = audioDsp.nightCompressorEnabled,
+            onCheckedChange = { onUpdateAudioDsp(audioDsp.copy(nightCompressorEnabled = it)) }
+        )
+    }
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween
+    ) {
+        Column(modifier = Modifier.weight(1f)) {
+            Text("Loudness Normalizer (-16 LUFS)", style = MaterialTheme.typography.labelLarge)
+            Text("Consistent perceived loudness across episodes", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        Switch(
+            checked = audioDsp.loudnessNormalizerEnabled,
+            onCheckedChange = { onUpdateAudioDsp(audioDsp.copy(loudnessNormalizerEnabled = it)) }
+        )
+    }
+
+    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+
+    // Synchronized .lrc Lyrics Studio
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween
+    ) {
+        Text("Synchronized .LRC Lyrics", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
+        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            OutlinedButton(onClick = onPickLrcFile, modifier = Modifier.testTag("load_lrc_button")) {
+                Text(if (lrcLines.isEmpty()) "Load .lrc" else "Swap")
+            }
+            if (lrcLines.isNotEmpty()) {
+                OutlinedButton(onClick = onClearLrc) { Text("Clear") }
+            }
+        }
+    }
+    if (lrcLines.isNotEmpty()) {
+        val activeIdx = remember(lrcLines, playerState.positionMs / 150L) {
+            LrcLyricsEngine.activeLineIndexAt(lrcLines, playerState.positionMs)
+        }
+        val windowStart = (activeIdx - 2).coerceAtLeast(0)
+        val windowEnd = (windowStart + 7).coerceAtMost(lrcLines.lastIndex)
+        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            for (idx in windowStart..windowEnd) {
+                val line = lrcLines[idx]
+                val isCurrent = idx == activeIdx
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = if (isCurrent) MaterialTheme.colorScheme.primary.copy(alpha = 0.16f) else Color.Transparent,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { onSeekTo(line.startMs) }
+                ) {
+                    Text(
+                        text = line.text,
+                        style = if (isCurrent) MaterialTheme.typography.titleSmall else MaterialTheme.typography.bodySmall,
+                        fontWeight = if (isCurrent) FontWeight.Bold else FontWeight.Normal,
+                        color = if (isCurrent) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                    )
+                }
+            }
+        }
+    }
 }
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -540,6 +719,9 @@ fun VideoToolsPanelContent(
     playerState: PlayerUiSnapshot,
     aspectMode: VideoAspectMode,
     colorGrade: VideoColorGrade,
+    videoLutPreset: VideoLutPreset,
+    chapters: List<MediaChapter>,
+    autoSkipOpEdEnabled: Boolean,
     autoRotateVideo: Boolean,
     showStatsOverlay: Boolean,
     bookmarks: List<MediaBookmark>,
@@ -547,6 +729,7 @@ fun VideoToolsPanelContent(
     onSetSpeed: (Float) -> Unit,
     onToggleAutoRotate: (Boolean) -> Unit,
     onManualRotate: () -> Unit,
+    onToggleAutoSkipOpEd: (Boolean) -> Unit,
     onSetLoopA: () -> Unit,
     onSetLoopB: () -> Unit,
     onClearLoop: () -> Unit,
@@ -555,6 +738,7 @@ fun VideoToolsPanelContent(
     onAddBookmark: (String) -> Unit,
     onSeekToBookmark: (Long) -> Unit,
     onUpdateColorGrade: (VideoColorGrade) -> Unit,
+    onSelectVideoLut: (VideoLutPreset) -> Unit,
     onToggleStats: (Boolean) -> Unit
 ) {
     // Aspect Ratio & Cropping
@@ -673,11 +857,75 @@ fun VideoToolsPanelContent(
 
     HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
 
-    // Video Color Grade & Eye-Care Warmth
+    // Chapters & Auto-Skip OP/ED
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween
+    ) {
+        Column(modifier = Modifier.weight(1f)) {
+            Text("Auto-Skip OP / ED / Recap", style = MaterialTheme.typography.labelLarge)
+            Text("Detects MKV chapters & AniSkip segments", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        Switch(checked = autoSkipOpEdEnabled, onCheckedChange = onToggleAutoSkipOpEd)
+    }
+    if (chapters.isNotEmpty()) {
+        Text("Chapters (${chapters.size})", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
+        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            chapters.forEach { ch ->
+                val isActive = playerState.positionMs in ch.startMs..ch.endMs
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = if (isActive) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { onSeekToBookmark(ch.startMs) }
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                ch.title,
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = if (isActive) FontWeight.Bold else FontWeight.Medium,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                "${formatTimeCompact(ch.startMs)} – ${formatTimeCompact(ch.endMs)} • ${ch.source}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        if (ch.type != ChapterType.CHAPTER) {
+                            GlassTagPill(text = ch.type.badge)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+
+    // Cinematic Video LUTs & Eye-Care Color Grading
     Row(verticalAlignment = Alignment.CenterVertically) {
         Icon(Icons.Rounded.Tune, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(18.dp))
         Spacer(Modifier.width(8.dp))
-        Text("Color Grade & Eye-Care Filter", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
+        Text("Cinematic LUTs & Color Grade", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
+    }
+    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        VideoLutPreset.entries.forEach { lut ->
+            FilterChip(
+                selected = videoLutPreset == lut,
+                onClick = { onSelectVideoLut(lut) },
+                label = { Text(lut.label) },
+                modifier = Modifier.testTag("video_lut_${lut.name.lowercase()}")
+            )
+        }
     }
     LabeledSlider(
         label = "Brightness Boost",
@@ -693,9 +941,12 @@ fun VideoToolsPanelContent(
         range = 0f..0.35f,
         onValueChange = { onUpdateColorGrade(colorGrade.copy(warmEyeCareTint = it)) }
     )
-    if (!colorGrade.isNeutral) {
-        OutlinedButton(onClick = { onUpdateColorGrade(VideoColorGrade()) }) {
-            Text("Reset Color Filter")
+    if (!colorGrade.isNeutral || videoLutPreset != VideoLutPreset.ORIGINAL) {
+        OutlinedButton(onClick = {
+            onUpdateColorGrade(VideoColorGrade())
+            onSelectVideoLut(VideoLutPreset.ORIGINAL)
+        }) {
+            Text("Reset LUT & Color Filter")
         }
     }
 
@@ -712,11 +963,79 @@ fun VideoToolsPanelContent(
 @Composable
 fun WatchPartyChatPanelContent(
     messages: List<DecryptedChatMessage>,
+    ntpMetrics: NtpSyncMetrics,
+    roomQueue: List<WatchPartyQueueItem>,
+    currentUserId: String,
     isHost: Boolean,
     onSendMessage: (String) -> Unit,
     onSendReaction: (String) -> Unit,
-    onForceSync: () -> Unit
+    onForceSync: () -> Unit,
+    onRecalibrateClock: () -> Unit,
+    onToggleQueueVote: (WatchPartyQueueItem) -> Unit,
+    onPlayQueueItem: (WatchPartyQueueItem) -> Unit
 ) {
+    // NTP Clock Calibration Pill
+    Surface(
+        shape = RoundedCornerShape(12.dp),
+        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    if (ntpMetrics.calibrated) "NTP Clock Synced (±${ntpMetrics.rttMs / 2}ms)" else "NTP Clock Calibrating…",
+                    style = MaterialTheme.typography.labelLarge,
+                    color = MaterialTheme.colorScheme.primary
+                )
+                Text(
+                    "Offset ${ntpMetrics.offsetMs}ms • RTT ${ntpMetrics.rttMs}ms",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+            OutlinedButton(onClick = onRecalibrateClock) { Text("Sync") }
+        }
+    }
+
+    // Collaborative Voting Queue Mini-Section
+    if (roomQueue.isNotEmpty()) {
+        Text("Up-Next Voting Queue (${roomQueue.size})", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
+        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            roomQueue.take(4).forEach { qItem ->
+                val voted = currentUserId in qItem.voterUids
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(qItem.title, style = MaterialTheme.typography.labelLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text("by ${qItem.proposedByName}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                        FilterChip(
+                            selected = voted,
+                            onClick = { onToggleQueueVote(qItem) },
+                            label = { Text("▲ ${qItem.voteCount}") }
+                        )
+                        if (isHost) {
+                            Spacer(Modifier.width(4.dp))
+                            OutlinedButton(onClick = { onPlayQueueItem(qItem) }) { Text("Play") }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     // Quick Emoji Reaction Strip
     Row(
         modifier = Modifier.fillMaxWidth(),
@@ -820,7 +1139,7 @@ private fun LabeledSlider(
 }
 
 @Composable
-private fun ColorSwatchRow(
+fun ColorSwatchRow(
     title: String,
     selectedArgb: Long,
     onSelect: (Long) -> Unit

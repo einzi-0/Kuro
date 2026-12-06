@@ -66,6 +66,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.data.local.KuroPreferences
 import com.example.data.model.KuroThemePreset
 import com.example.ui.components.GlassCard
+import com.example.ui.components.kuroBounceClick
 import com.example.viewmodel.KuroViewModel
 
 @Composable
@@ -372,12 +373,20 @@ private fun ThemeQuickPill(
     modifier: Modifier = Modifier,
     onClick: () -> Unit
 ) {
+    val containerColor by androidx.compose.animation.animateColorAsState(
+        targetValue = if (selected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+        label = "theme_pill_bg_$tag"
+    )
+    val borderColor by androidx.compose.animation.animateColorAsState(
+        targetValue = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant,
+        label = "theme_pill_border_$tag"
+    )
     Surface(
         shape = RoundedCornerShape(16.dp),
-        color = if (selected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
-        border = BorderStroke(if (selected) 2.dp else 1.dp, if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant),
+        color = containerColor,
+        border = BorderStroke(if (selected) 2.dp else 1.dp, borderColor),
         modifier = modifier
-            .clickable(onClick = onClick)
+            .kuroBounceClick(pressedScale = 0.96f, onClick = onClick)
             .testTag(tag)
     ) {
         Row(modifier = Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {

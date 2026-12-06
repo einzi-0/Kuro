@@ -19,19 +19,34 @@ import com.example.data.local.LibraryCategoryEntity
 import com.example.data.local.LocalLibraryEntity
 import com.example.data.local.LocalPlaylistEntity
 import com.example.data.local.MediaBookmarkEntity
+import androidx.compose.ui.graphics.ImageBitmap
+import com.example.data.local.CachedChapterEntity
+import com.example.data.local.CloudUpdateEntity
+import com.example.data.local.DanmakuCommentEntity
+import com.example.data.model.AudioDspConfig
 import com.example.data.model.AudioEqPreset
 import com.example.data.model.CastDevice
+import com.example.data.model.ChapterType
 import com.example.data.model.CloudBucketObject
 import com.example.data.model.CloudPlaylist
+import com.example.data.model.CloudUpdateItem
+import com.example.data.model.DanmakuComment
+import com.example.data.model.DanmakuConfig
+import com.example.data.model.DanmakuMode
 import com.example.data.model.DecryptedChatMessage
+import com.example.data.model.DiscoveredLanRoom
 import com.example.data.model.FloatingReactionEvent
 import com.example.data.model.KuroThemePreset
+import com.example.data.model.LanServerStatus
 import com.example.data.model.LibraryItem
 import com.example.data.model.LibrarySortOption
 import com.example.data.model.LibraryViewMode
+import com.example.data.model.LrcLine
 import com.example.data.model.MediaBookmark
+import com.example.data.model.MediaChapter
 import com.example.data.model.MediaKind
 import com.example.data.model.MediaSourceType
+import com.example.data.model.NtpSyncMetrics
 import com.example.data.model.ParticipantMatchStatus
 import com.example.data.model.R2MediaStatus
 import com.example.data.model.R2UploadPhase
@@ -46,7 +61,9 @@ import com.example.data.model.TranscodeProfile
 import com.example.data.model.UiState
 import com.example.data.model.VideoAspectMode
 import com.example.data.model.VideoColorGrade
+import com.example.data.model.VideoLutPreset
 import com.example.data.model.VoiceParticipant
+import com.example.data.model.WatchPartyQueueItem
 import com.example.data.model.WatchRoom
 import com.example.data.model.WatchRoomMediaSource
 import com.example.data.model.WatchRoomMode
@@ -58,17 +75,25 @@ import com.example.data.r2.R2PlaybackUrlResolver
 import com.example.data.repository.KuroFirestoreRepository
 import com.example.data.repository.StorageProfileRepository
 import com.example.data.repository.VaultRepository
+import com.example.data.s3.CloudAutoIndexer
 import com.example.data.s3.S3ConnectionTestResult
 import com.example.data.s3.S3SigV4Signer
 import com.example.data.s3.UniversalS3Client
+import com.example.data.work.CloudIndexerWorker
+import com.example.media.AniSkipClient
 import com.example.media.AuthoritativePlaybackState
 import com.example.media.CastDiscoveryManager
+import com.example.media.FilmstripGenerator
+import com.example.media.KuroLanHttpServer
 import com.example.media.KuroPlayerController
+import com.example.media.LanNsdDiscoveryManager
 import com.example.media.LoadedSubtitleTrack
 import com.example.media.LocalMediaFingerprint
 import com.example.media.LocalMediaFingerprinter
+import com.example.media.LrcLyricsEngine
 import com.example.media.MediaFingerprintMatcher
 import com.example.media.MediaMatchEvaluation
+import com.example.media.MkvChapterParser
 import com.example.media.PlayerUiSnapshot
 import com.example.media.SubtitleEngine
 import com.example.media.VoiceAudioController
@@ -82,6 +107,7 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
@@ -92,6 +118,7 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import java.util.UUID
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.abs
 
 class KuroViewModel(
@@ -152,9 +179,21 @@ class KuroViewModel(
     )
     val castManager = CastDiscoveryManager(appContext, viewModelScope)
     val voiceController = VoiceAudioController(viewModelScope)
+    val filmstripGenerator = FilmstripGenerator(appContext)
+    val lanHttpServer = KuroLanHttpServer(appContext)
+    val lanNsdManager = LanNsdDiscoveryManager(appContext)
+    private val cloudAutoIndexer = CloudAutoIndexer(
+        s3Client = universalS3Client,
+        aniListApi = aniListApi,
+        cloudUpdatesDao = database.cloudUpdatesDao(),
+        offlineMirrorDao = database.offlineMirrorDao()
+    )
 
     val playerState: StateFlow<PlayerUiSnapshot> = playerController.state
     val audioEnergyFlow: StateFlow<Float> = playerController.audioEnergyFlow
+    val lanServerStatus: StateFlow<LanServerStatus> = lanHttpServer.status
+    val discoveredLanRooms: StateFlow<List<DiscoveredLanRoom>> = lanNsdManager.discoveredRooms
+    val isLanScanning: StateFlow<Boolean> = lanNsdManager.isScanning
 
     // Unified Upload State (supports BOTH direct on-device S3/R2 profiles and optional Worker)
     private val _directS3UploadState = MutableStateFlow(R2UploadUiState())
@@ -246,6 +285,34 @@ class KuroViewModel(
     val vaultItems: StateFlow<List<CachedMediaEntity>> = vaultRepository.observeVaultItems()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
 
+    val cloudUpdates: StateFlow<List<CloudUpdateItem>> = database.cloudUpdatesDao().observeRecent()
+        .map { rows -> rows.map { it.toDomain() } }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
+
+    private val _isScanningCloudUpdates = MutableStateFlow(false)
+    val isScanningCloudUpdates: StateFlow<Boolean> = _isScanningCloudUpdates.asStateFlow()
+
+    private val _chapters = MutableStateFlow<List<MediaChapter>>(emptyList())
+    val chapters: StateFlow<List<MediaChapter>> = _chapters.asStateFlow()
+
+    private val _lrcLines = MutableStateFlow<List<LrcLine>>(emptyList())
+    val lrcLines: StateFlow<List<LrcLine>> = _lrcLines.asStateFlow()
+
+    private val _ntpMetrics = MutableStateFlow(NtpSyncMetrics())
+    val ntpMetrics: StateFlow<NtpSyncMetrics> = _ntpMetrics.asStateFlow()
+
+    private val _roomQueue = MutableStateFlow<List<WatchPartyQueueItem>>(emptyList())
+    val roomQueue: StateFlow<List<WatchPartyQueueItem>> = _roomQueue.asStateFlow()
+
+    private val _localDanmaku = MutableStateFlow<List<DanmakuComment>>(emptyList())
+    private val _roomDanmaku = MutableStateFlow<List<DanmakuComment>>(emptyList())
+    val danmakuComments: StateFlow<List<DanmakuComment>> = combine(_localDanmaku, _roomDanmaku) { local, remote ->
+        (local + remote).distinctBy { it.id }.sortedBy { it.timeMs }
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
+
+    private val _canResumeDirectS3Upload = MutableStateFlow(false)
+    val canResumeDirectS3Upload: StateFlow<Boolean> = _canResumeDirectS3Upload.asStateFlow()
+
     // --- WATCH PARTY & DIRECT PLAYBACK SYNC STATE ---
 
     private val _activeRoomCode = MutableStateFlow<String?>(null)
@@ -312,12 +379,23 @@ class KuroViewModel(
     private var chatObserverJob: Job? = null
     private var voiceObserverJob: Job? = null
     private var participantsObserverJob: Job? = null
+    private var queueObserverJob: Job? = null
+    private var danmakuObserverJob: Job? = null
+    private var localDanmakuObserverJob: Job? = null
+    private var chapterExtractionJob: Job? = null
     private var voiceBeaconJob: Job? = null
     private var directSyncLoopJob: Job? = null
     private var directUploadJob: Job? = null
+    private val s3UploadPauseRequested = AtomicBoolean(false)
+    private var lastPausedUploadRoom: WatchRoom? = null
+    private var lastPausedUploadProfile: StorageProfile? = null
+    private var lastPausedUploadUri: Uri? = null
+    private var lastPausedUploadCheckpointId: String = ""
+    private var lastPausedUploadObjectKey: String = ""
     private var lastAppliedSyncVersion = -1L
     private var lastLoadedRoomMediaKey = ""
     private var lastLoadedLocalDirectUri = ""
+    private var lastChapterSourceKey = ""
     private var seenReactionIds = HashSet<String>()
     private var lastProgressSavedMs = 0L
 
@@ -339,7 +417,38 @@ class KuroViewModel(
                 playerController.setEqPreset(p.audioEqPreset)
                 playerController.setVolumeBoostPercent(p.nightVolumeBoostPercent)
                 playerController.setAudioDelayMs(p.audioDelayMs)
+                playerController.setAudioDspConfig(p.audioDsp)
                 _aspectMode.value = p.defaultAspectMode
+            }
+        }
+
+        // Auto-extract MKV/AniSkip chapters, observe local Danmaku, and sync LAN HTTP companion snapshot
+        viewModelScope.launch {
+            playerState.collect { snap ->
+                if (lanHttpServer.status.value.running) {
+                    lanHttpServer.updateSyncSnapshot(
+                        KuroLanHttpServer.SyncSnapshot(
+                            title = snap.title.ifBlank { "Kuro LAN Theater" },
+                            playing = snap.isPlaying,
+                            positionMs = snap.positionMs,
+                            durationMs = snap.durationMs,
+                            playbackSpeed = snap.playbackSpeed,
+                            updatedAtMs = System.currentTimeMillis()
+                        )
+                    )
+                }
+                val sourceKey = "${snap.mediaId}|${snap.sourceUrl}"
+                if (snap.sourceUrl.isNotBlank() && sourceKey != lastChapterSourceKey) {
+                    lastChapterSourceKey = sourceKey
+                    loadChaptersForActiveMedia(snap)
+                    observeLocalDanmakuForMedia(snap.mediaId.ifBlank { snap.title })
+                } else if (snap.sourceUrl.isBlank() && lastChapterSourceKey.isNotBlank()) {
+                    lastChapterSourceKey = ""
+                    _chapters.value = emptyList()
+                    _lrcLines.value = emptyList()
+                    localDanmakuObserverJob?.cancel()
+                    _localDanmaku.value = emptyList()
+                }
             }
         }
 
@@ -788,23 +897,353 @@ class KuroViewModel(
 
     fun downloadToVault(item: LibraryItem) {
         viewModelScope.launch {
-            showToast("Encrypting ${item.title} into Offline Vault…")
-            val resolved = playerController.resolveStreamUrl(item.sourceUrl)
-            vaultRepository.cacheEncryptedMedia(
-                item = item.copy(sourceUrl = resolved),
-                jwtToken = prefs.value.serverConfig.jwtToken
-            ).onSuccess {
-                showToast("Saved ${item.title} to AES-256 Vault")
-            }.onFailure { err ->
-                showToast("Vault download failed: ${err.localizedMessage ?: "error"}")
+            val freshUrl = if (item.storageProfileId.isNotBlank() && item.storageObjectKey.isNotBlank()) {
+                val sp = storageProfileRepo.getProfileById(item.storageProfileId)
+                if (sp != null && sp.isConfiguredForS3) {
+                    S3SigV4Signer.buildPlaybackUrl(sp, item.storageObjectKey)
+                } else item.sourceUrl
+            } else {
+                playerController.resolveStreamUrl(item.sourceUrl)
             }
+            vaultRepository.enqueueBackgroundDownload(
+                item = item.copy(sourceUrl = freshUrl),
+                jwtToken = prefs.value.serverConfig.jwtToken,
+                wifiOnly = prefs.value.vaultWifiOnly
+            )
+            showToast(
+                if (prefs.value.vaultWifiOnly) "Queued ${item.title} for Wi-Fi KRV2 Vault download"
+                else "Queued ${item.title} for encrypted KRV2 Vault download"
+            )
         }
+    }
+
+    fun cancelVaultDownload(itemId: String) {
+        vaultRepository.cancelBackgroundDownload(itemId)
+        showToast("Cancelled background Vault download")
     }
 
     fun deleteVaultItem(itemId: String) {
         viewModelScope.launch {
+            vaultRepository.cancelBackgroundDownload(itemId)
             vaultRepository.removeVaultItem(itemId)
             showToast("Deleted encrypted cache")
+        }
+    }
+
+    fun dismissMiniPlayer() {
+        playerController.stopAndClear()
+    }
+
+    // ─── CHAPTERS, ANISKIP, FILMSTRIP & LRC LYRICS ───
+
+    private fun loadChaptersForActiveMedia(snap: PlayerUiSnapshot) {
+        chapterExtractionJob?.cancel()
+        val mediaKey = snap.mediaId.ifBlank { snap.sourceUrl.hashCode().toString() }
+        chapterExtractionJob = viewModelScope.launch(Dispatchers.IO) {
+            // 1. Check Room cache first
+            val cached = database.cachedChaptersDao().getForMedia(mediaKey)
+            if (cached != null) {
+                val restored = MkvChapterParser.deserializeChapters(cached.chaptersEncoded)
+                if (restored.isNotEmpty()) {
+                    _chapters.value = restored
+                    return@launch
+                }
+            }
+            // 2. Try native EBML/MKV chapter extraction (supports local SAF, file://, HTTP Range)
+            val resolvedUrl = playerController.resolveStreamUrl(snap.sourceUrl)
+            val extracted = MkvChapterParser.extractChaptersFromSource(
+                context = appContext,
+                sourceUrl = resolvedUrl,
+                durationHintMs = snap.durationMs
+            )
+            val finalChapters = if (extracted.isNotEmpty()) {
+                extracted
+            } else {
+                // 3. Fallback to AniSkip v2 API using AniList -> MAL ID lookup
+                val libItem = libraryItems.value.firstOrNull { it.id == snap.mediaId }
+                val epNum = libItem?.episodeNumber ?: ReleaseFilenameParser.parse(snap.title).episodeNumber
+                if (epNum > 0) {
+                    val searchTitle = libItem?.title ?: ReleaseFilenameParser.parse(snap.title).cleanTitle
+                    val aniMeta = if (searchTitle.length >= 2) aniListApi.searchAnime(searchTitle) else null
+                    val malId = aniMeta?.malId ?: 0
+                    if (malId > 0) {
+                        AniSkipClient.fetchSkipChapters(
+                            malId = malId,
+                            episodeNumber = epNum,
+                            episodeLengthSec = (snap.durationMs / 1000L).toInt()
+                        )
+                    } else emptyList()
+                } else emptyList()
+            }
+            _chapters.value = finalChapters
+            if (finalChapters.isNotEmpty()) {
+                database.cachedChaptersDao().upsert(
+                    CachedChapterEntity(
+                        mediaKey = mediaKey,
+                        chaptersEncoded = MkvChapterParser.serializeChapters(finalChapters),
+                        updatedAtMs = System.currentTimeMillis()
+                    )
+                )
+            }
+        }
+    }
+
+    fun skipChapter(chapter: MediaChapter) {
+        val targetMs = chapter.endMs.coerceAtLeast(chapter.startMs + 1_000L)
+        playerController.seekTo(targetMs)
+        syncCurrentPlaybackToRoom()
+        showToast("Skipped ${chapter.type.badge}: ${chapter.title}")
+    }
+
+    suspend fun extractFilmstripFrame(positionMs: Long): ImageBitmap? {
+        val src = playerState.value.sourceUrl
+        if (src.isBlank()) return null
+        val resolved = playerController.resolveStreamUrl(src)
+        return filmstripGenerator.extractFrame(resolved, positionMs)
+    }
+
+    fun loadExternalLrcFromUri(uri: Uri) {
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching {
+                val raw = appContext.contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() }
+                    ?: error("Unable to read .lrc lyrics file")
+                LrcLyricsEngine.parse(raw)
+            }.onSuccess { parsed ->
+                _lrcLines.value = parsed
+                showToast("Loaded ${parsed.size} synchronized lyric lines")
+            }.onFailure { err ->
+                showToast("LRC load failed: ${err.localizedMessage ?: "error"}")
+            }
+        }
+    }
+
+    fun clearLrcLyrics() {
+        _lrcLines.value = emptyList()
+    }
+
+    // ─── CLOUD AUTO-INDEXER & UPDATES FEED ───
+
+    fun scanCloudBucketsNow() {
+        if (_isScanningCloudUpdates.value) return
+        viewModelScope.launch {
+            _isScanningCloudUpdates.value = true
+            val summary = cloudAutoIndexer.scanProfiles(storageProfiles.value)
+            _isScanningCloudUpdates.value = false
+            val msg = when {
+                summary.errorSummary != null -> summary.errorSummary
+                summary.newUpdatesAdded > 0 -> "Discovered ${summary.newUpdatesAdded} new episode(s) across ${summary.profilesScanned} bucket(s)"
+                else -> "Buckets up to date (${summary.totalObjectsFound} media files indexed)"
+            }
+            showToast(msg)
+        }
+    }
+
+    fun importCloudUpdateToLibrary(update: CloudUpdateItem, autoPlay: Boolean = false) {
+        viewModelScope.launch {
+            val profile = storageProfileRepo.getProfileById(update.storageProfileId)
+            if (profile == null || !profile.isConfiguredForS3) {
+                showToast("Storage profile for this update is no longer configured")
+                return@launch
+            }
+            val url = S3SigV4Signer.buildPlaybackUrl(profile, update.objectKey)
+            val isAudio = update.displayName.lowercase().let {
+                it.endsWith(".flac") || it.endsWith(".mp3") || it.endsWith(".opus") || it.endsWith(".m4a")
+            }
+            addMediaItem(
+                rawFilenameOrTitle = update.displayName,
+                sourceUrl = url,
+                sourceType = profile.providerType.toMediaSourceType(),
+                mediaKind = if (isAudio) MediaKind.AUDIO else MediaKind.VIDEO,
+                category = "Watching",
+                storageProfileId = profile.id,
+                storageObjectKey = update.objectKey
+            )
+            withContext(Dispatchers.IO) {
+                database.cloudUpdatesDao().markImported(update.id)
+            }
+            if (autoPlay) {
+                playerController.loadAndPlay(
+                    mediaId = "upd_${update.id}",
+                    title = update.seriesTitle.ifBlank { update.displayName },
+                    rawSourceUrl = url,
+                    coverUrl = update.coverUrl
+                )
+            }
+        }
+    }
+
+    fun dismissCloudUpdate(updateId: String) {
+        viewModelScope.launch(Dispatchers.IO) {
+            database.cloudUpdatesDao().deleteById(updateId)
+        }
+    }
+
+    // ─── ZERO-CLOUD LAN WI-FI STREAMING SERVER & NSD DISCOVERY ───
+
+    fun startLanHostingForActiveMedia() {
+        val snap = playerState.value
+        val src = snap.sourceUrl
+        if (src.isBlank()) {
+            showToast("Play a local video or audio file first to host on LAN")
+            return
+        }
+        viewModelScope.launch(Dispatchers.IO) {
+            val res = lanHttpServer.startWithLocalUri(
+                sourceUrl = src,
+                title = snap.title.ifBlank { "Kuro LAN Cinema" }
+            )
+            res.onSuccess { status ->
+                lanNsdManager.advertiseRoom(
+                    roomTitle = status.activeTitle,
+                    hostName = activeDisplayLabel(),
+                    port = status.port,
+                    sessionToken = status.sessionToken
+                )
+                showToast("LAN Theater live at ${status.webCompanionUrl}")
+            }.onFailure { err ->
+                showToast("LAN host failed: ${err.localizedMessage ?: "Select a local file"}")
+            }
+        }
+    }
+
+    fun stopLanHosting() {
+        lanNsdManager.stopAdvertising()
+        lanHttpServer.stop()
+        showToast("Stopped LAN Theater server")
+    }
+
+    fun scanLanRooms() {
+        lanNsdManager.startDiscovery()
+        showToast("Scanning Wi-Fi for Kuro LAN rooms…")
+    }
+
+    fun joinLanRoom(room: DiscoveredLanRoom) {
+        playerController.loadAndPlay(
+            mediaId = "lan_${room.hostIp}_${room.port}",
+            title = room.roomTitle.ifBlank { "LAN Theater (${room.hostName})" },
+            rawSourceUrl = room.streamUrl
+        )
+        showToast("Connected to ${room.hostName}'s LAN stream")
+    }
+
+    // ─── DANMAKU & COLLABORATIVE WATCH PARTY QUEUE ───
+
+    private fun observeLocalDanmakuForMedia(mediaKey: String) {
+        localDanmakuObserverJob?.cancel()
+        if (mediaKey.isBlank()) return
+        localDanmakuObserverJob = viewModelScope.launch {
+            database.danmakuDao().observeForMedia(mediaKey)
+                .collect { rows ->
+                    _localDanmaku.value = rows.map { it.toDomain() }
+                }
+        }
+    }
+
+    fun sendDanmakuComment(text: String, colorArgb: Long = 0xFFCCFFEE, mode: DanmakuMode = DanmakuMode.SCROLL) {
+        val clean = text.trim().take(120)
+        if (clean.isEmpty()) return
+        val snap = playerState.value
+        val mediaKey = snap.mediaId.ifBlank { snap.title.ifBlank { "media" } }
+        val timeMs = snap.positionMs.coerceAtLeast(0L)
+        val room = _activeRoom.value
+
+        viewModelScope.launch(Dispatchers.IO) {
+            val localId = "dm_loc_${UUID.randomUUID().toString().replace("-", "").take(12)}"
+            database.danmakuDao().upsert(
+                DanmakuCommentEntity(
+                    id = localId,
+                    mediaKey = mediaKey,
+                    senderName = activeDisplayLabel(),
+                    text = clean,
+                    timeMs = timeMs,
+                    colorArgb = colorArgb,
+                    mode = mode.name,
+                    createdAtMs = System.currentTimeMillis()
+                )
+            )
+            if (room != null) {
+                firestoreRepo.sendRoomDanmaku(
+                    roomCode = room.roomCode,
+                    mediaKey = mediaKey,
+                    senderName = activeDisplayLabel(),
+                    text = clean,
+                    timeMs = timeMs,
+                    colorArgb = colorArgb,
+                    mode = mode,
+                    memberUids = room.memberUids
+                )
+            }
+        }
+    }
+
+    fun recalibrateRoomClock() {
+        val room = _activeRoom.value ?: return
+        viewModelScope.launch {
+            firestoreRepo.calibrateRoomClock(room.roomCode)
+                .onSuccess { metrics ->
+                    _ntpMetrics.value = metrics
+                    showToast("NTP synced: ±${metrics.rttMs / 2}ms (RTT ${metrics.rttMs}ms)")
+                }
+                .onFailure {
+                    showToast("Clock calibration skipped (offline)")
+                }
+        }
+    }
+
+    fun proposeQueueItem(title: String, mediaUrl: String, coverUrl: String = "") {
+        val room = _activeRoom.value ?: return
+        viewModelScope.launch {
+            firestoreRepo.proposeQueueItem(
+                roomCode = room.roomCode,
+                title = title,
+                mediaUrl = mediaUrl,
+                coverUrl = coverUrl,
+                proposerName = activeDisplayLabel(),
+                memberUids = room.memberUids
+            ).onSuccess {
+                showToast("Added \"$title\" to Watch Party voting queue")
+            }.onFailure { err ->
+                showToast(err.localizedMessage ?: "Provide a cloud or HTTP URL to propose")
+            }
+        }
+    }
+
+    fun toggleQueueVote(item: WatchPartyQueueItem) {
+        val room = _activeRoom.value ?: return
+        viewModelScope.launch {
+            firestoreRepo.toggleQueueVote(room.roomCode, item)
+        }
+    }
+
+    fun playQueueItemAsHost(item: WatchPartyQueueItem) {
+        val room = _activeRoom.value ?: return
+        if (!isCurrentUserRoomHost(room)) {
+            showToast("Only the room host can launch the next queued episode")
+            return
+        }
+        viewModelScope.launch {
+            firestoreRepo.markQueueItemPlayed(room.roomCode, item.id)
+            firestoreRepo.updateRoomSharedCloudMedia(
+                roomCode = room.roomCode,
+                mediaSourceType = WatchRoomMediaSource.DIRECT,
+                mediaUrl = item.mediaUrl,
+                r2MediaId = "",
+                r2Status = R2MediaStatus.NONE,
+                r2FileName = item.title,
+                r2MimeType = "video/mp4",
+                r2FileSizeBytes = 0L,
+                r2ExpiresAtMs = 0L,
+                mediaTitle = item.title,
+                resetPlayback = true
+            )
+            showToast("Now playing queued winner: ${item.title}")
+        }
+    }
+
+    fun deleteQueueItem(itemId: String) {
+        val room = _activeRoom.value ?: return
+        viewModelScope.launch {
+            firestoreRepo.deleteQueueItem(room.roomCode, itemId)
         }
     }
 
@@ -876,6 +1315,19 @@ class KuroViewModel(
     fun setAudioDelayMs(ms: Long) = viewModelScope.launch { preferences.setAudioDelayMs(ms) }
     fun setLibraryViewMode(mode: LibraryViewMode) = viewModelScope.launch { preferences.setLibraryViewMode(mode) }
     fun setLibrarySortOption(sort: LibrarySortOption) = viewModelScope.launch { preferences.setLibrarySortOption(sort) }
+    fun setAutoSkipOpEdEnabled(enabled: Boolean) = viewModelScope.launch { preferences.setAutoSkipOpEdEnabled(enabled) }
+    fun setVideoLutPreset(preset: VideoLutPreset) = viewModelScope.launch { preferences.setVideoLutPreset(preset) }
+    fun setAudioDspConfig(config: AudioDspConfig) = viewModelScope.launch {
+        preferences.setAudioDspConfig(config)
+        playerController.setAudioDspConfig(config)
+    }
+    fun saveDanmakuConfig(config: DanmakuConfig) = viewModelScope.launch { preferences.saveDanmakuConfig(config) }
+    fun setVaultWifiOnly(enabled: Boolean) = viewModelScope.launch { preferences.setVaultWifiOnly(enabled) }
+    fun setAutoIndexCloudEnabled(enabled: Boolean) = viewModelScope.launch {
+        preferences.setAutoIndexCloudEnabled(enabled)
+        CloudIndexerWorker.setPeriodicIndexingEnabled(appContext, enabled)
+        showToast(if (enabled) "Auto-indexing cloud buckets every 6h" else "Background cloud indexer paused")
+    }
     fun setTranscodeProfile(profile: TranscodeProfile) = viewModelScope.launch {
         preferences.setTranscodeProfile(profile)
         playerController.selectTranscodeProfile(profile)
@@ -1090,6 +1542,24 @@ class KuroViewModel(
                 .collect { _voiceParticipants.value = it }
         }
 
+        queueObserverJob = viewModelScope.launch {
+            firestoreRepo.observeRoomQueue(roomCode)
+                .catch { }
+                .collect { _roomQueue.value = it }
+        }
+
+        danmakuObserverJob = viewModelScope.launch {
+            firestoreRepo.observeRoomDanmaku(roomCode)
+                .catch { }
+                .collect { _roomDanmaku.value = it }
+        }
+
+        viewModelScope.launch {
+            firestoreRepo.calibrateRoomClock(roomCode).onSuccess { metrics ->
+                _ntpMetrics.value = metrics
+            }
+        }
+
         startDirectSyncLoop()
     }
 
@@ -1114,7 +1584,7 @@ class KuroViewModel(
                     } else ""
                 }
                 WatchRoomMediaSource.S3_PRESIGNED, WatchRoomMediaSource.DIRECT -> room.mediaUrl
-                else -> ""
+                WatchRoomMediaSource.LOCAL_DIRECT_SYNC -> ""
             }
             val mediaKey = "${sourceMode.name}|$resolvedUrl"
             if (resolvedUrl.isNotBlank() && mediaKey != lastLoadedRoomMediaKey) {
@@ -1130,18 +1600,32 @@ class KuroViewModel(
             }
         }
 
-        // Apply remote sync state if authored by another participant or newer syncVersion
+        // Apply remote sync state using NTP-calibrated clock offset for sub-50ms precision
         if (room.syncVersion > lastAppliedSyncVersion && room.lastSyncedByUid != currentUserId) {
             lastAppliedSyncVersion = room.syncVersion
             val snap = playerState.value
-            val drift = abs(snap.positionMs - room.positionMs)
-            _currentDriftMs.value = snap.positionMs - room.positionMs
-            if (drift > 1_200L) {
-                playerController.seekTo(room.positionMs)
-            }
-            playerController.setPlaybackSpeed(room.playbackSpeed.toFloat())
-            playerController.setPlaying(room.playing)
-            _syncHealthStatus.value = if (room.playing) SyncHealthStatus.IN_SYNC else SyncHealthStatus.PAUSED
+            val clockOffset = _ntpMetrics.value.offsetMs
+            val authState = AuthoritativePlaybackState(
+                playing = room.playing,
+                positionMs = room.positionMs,
+                playbackSpeed = room.playbackSpeed,
+                syncVersion = room.syncVersion,
+                serverUpdatedAtMs = room.updatedAt?.toDate()?.time ?: System.currentTimeMillis(),
+                lastSyncedByUid = room.lastSyncedByUid
+            )
+            val plan = WatchPartySyncEngine.evaluate(
+                authoritative = authState,
+                localPositionMs = snap.positionMs,
+                localIsPlaying = snap.isPlaying,
+                localDurationMs = snap.durationMs,
+                nowMs = System.currentTimeMillis(),
+                clockOffsetMs = clockOffset
+            )
+            _currentDriftMs.value = plan.driftMs
+            plan.seekToMs?.let { playerController.seekTo(it) }
+            playerController.setPlaybackSpeed(plan.targetSpeed)
+            playerController.setPlaying(plan.shouldPlay)
+            _syncHealthStatus.value = plan.status
         }
     }
 
@@ -1210,15 +1694,30 @@ class KuroViewModel(
         }
     }
 
-    private fun uploadViaDirectS3Profile(room: WatchRoom, profile: StorageProfile, contentUri: Uri) {
+    private fun uploadViaDirectS3Profile(
+        room: WatchRoom,
+        profile: StorageProfile,
+        contentUri: Uri,
+        resumeCheckpointId: String = "",
+        resumeObjectKey: String = ""
+    ) {
         directUploadJob?.cancel()
+        s3UploadPauseRequested.set(false)
+        _canResumeDirectS3Upload.value = false
+
         directUploadJob = viewModelScope.launch {
             val fileName = resolveContentDisplayName(contentUri)
             val mimeType = appContext.contentResolver.getType(contentUri) ?: "video/mp4"
             val fileSize = resolveContentFileSize(contentUri)
-            val mediaId = "wp_${UUID.randomUUID().toString().replace("-", "").take(12)}"
+            val mediaId = resumeCheckpointId.ifBlank { "wp_${UUID.randomUUID().toString().replace("-", "").take(12)}" }
             val safeFile = fileName.replace(Regex("[^a-zA-Z0-9._-]"), "_")
-            val objectKey = "watchparty/${room.roomCode}/${mediaId}_$safeFile"
+            val objectKey = resumeObjectKey.ifBlank { "watchparty/${room.roomCode}/${mediaId}_$safeFile" }
+
+            lastPausedUploadRoom = room
+            lastPausedUploadProfile = profile
+            lastPausedUploadUri = contentUri
+            lastPausedUploadCheckpointId = mediaId
+            lastPausedUploadObjectKey = objectKey
 
             _directS3UploadState.value = R2UploadUiState(
                 phase = R2UploadPhase.INITIALIZING,
@@ -1228,7 +1727,7 @@ class KuroViewModel(
                 fileName = fileName,
                 mimeType = mimeType,
                 totalBytes = fileSize,
-                providerLabel = "${profile.name} (${profile.providerType.shortBadge})"
+                providerLabel = "${profile.name} (${profile.providerType.shortBadge} • 3x Parallel)"
             )
 
             firestoreRepo.updateRoomSharedCloudMedia(
@@ -1244,13 +1743,18 @@ class KuroViewModel(
                 mediaTitle = ReleaseFilenameParser.parse(fileName).cleanTitle
             )
 
-            val res = universalS3Client.uploadMultipart(
+            val res = universalS3Client.uploadMultipartResumable(
                 context = appContext,
                 profile = profile,
                 objectKey = objectKey,
                 contentUri = contentUri,
+                fileName = fileName,
                 mimeType = mimeType,
-                fileSizeBytes = fileSize
+                fileSizeBytes = fileSize,
+                checkpointId = mediaId,
+                checkpointDao = database.s3UploadCheckpointDao(),
+                maxConcurrency = if (prefs.value.lowEndMode) 2 else 3,
+                isPauseRequested = { s3UploadPauseRequested.get() }
             ) { prog ->
                 _directS3UploadState.value = _directS3UploadState.value.copy(
                     phase = R2UploadPhase.UPLOADING,
@@ -1264,6 +1768,7 @@ class KuroViewModel(
             }
 
             res.onSuccess { uploaded ->
+                _canResumeDirectS3Upload.value = false
                 _directS3UploadState.value = _directS3UploadState.value.copy(
                     phase = R2UploadPhase.COMPLETED,
                     uploadedBytes = uploaded.fileSizeBytes,
@@ -1285,24 +1790,53 @@ class KuroViewModel(
                 )
                 showToast("Uploaded to ${profile.providerType.shortBadge} — viewers ready to stream!")
             }.onFailure { err ->
-                _directS3UploadState.value = _directS3UploadState.value.copy(
-                    phase = R2UploadPhase.FAILED,
-                    errorMessage = err.localizedMessage ?: "Direct S3 upload failed"
-                )
-                firestoreRepo.updateRoomSharedCloudMedia(
-                    roomCode = room.roomCode,
-                    mediaSourceType = WatchRoomMediaSource.S3_PRESIGNED,
-                    mediaUrl = "",
-                    r2MediaId = mediaId,
-                    r2Status = R2MediaStatus.FAILED,
-                    r2FileName = fileName,
-                    r2MimeType = mimeType,
-                    r2FileSizeBytes = fileSize,
-                    r2ExpiresAtMs = 0L
-                )
-                showToast("Upload failed: ${err.localizedMessage ?: "check credentials"}")
+                if (s3UploadPauseRequested.get() || err.message?.contains("paused", ignoreCase = true) == true) {
+                    _canResumeDirectS3Upload.value = true
+                    _directS3UploadState.value = _directS3UploadState.value.copy(
+                        phase = R2UploadPhase.PAUSED,
+                        errorMessage = "Upload paused — checkpoint saved. Tap Resume to continue."
+                    )
+                    showToast("Upload paused — progress saved in Room")
+                } else {
+                    _canResumeDirectS3Upload.value = true
+                    _directS3UploadState.value = _directS3UploadState.value.copy(
+                        phase = R2UploadPhase.FAILED,
+                        errorMessage = err.localizedMessage ?: "Direct S3 upload failed"
+                    )
+                    firestoreRepo.updateRoomSharedCloudMedia(
+                        roomCode = room.roomCode,
+                        mediaSourceType = WatchRoomMediaSource.S3_PRESIGNED,
+                        mediaUrl = "",
+                        r2MediaId = mediaId,
+                        r2Status = R2MediaStatus.FAILED,
+                        r2FileName = fileName,
+                        r2MimeType = mimeType,
+                        r2FileSizeBytes = fileSize,
+                        r2ExpiresAtMs = 0L
+                    )
+                    showToast("Upload failed: ${err.localizedMessage ?: "check credentials"}")
+                }
             }
         }
+    }
+
+    fun pauseActiveS3Upload() {
+        s3UploadPauseRequested.set(true)
+        _canResumeDirectS3Upload.value = true
+        showToast("Pausing upload after current chunks complete…")
+    }
+
+    fun resumeDirectS3Upload() {
+        val room = lastPausedUploadRoom ?: _activeRoom.value ?: return
+        val profile = lastPausedUploadProfile ?: return
+        val uri = lastPausedUploadUri ?: return
+        uploadViaDirectS3Profile(
+            room = room,
+            profile = profile,
+            contentUri = uri,
+            resumeCheckpointId = lastPausedUploadCheckpointId,
+            resumeObjectKey = lastPausedUploadObjectKey
+        )
     }
 
     private fun uploadViaLegacyWorker(room: WatchRoom, workerUrl: String, contentUri: Uri) {
@@ -1557,15 +2091,27 @@ class KuroViewModel(
 
     fun castCurrentMediaTo(device: CastDevice) {
         val snap = playerState.value
-        val url = playerController.resolveStreamUrl(snap.sourceUrl)
-        if (url.isBlank()) {
+        val rawUrl = playerController.resolveStreamUrl(snap.sourceUrl)
+        if (rawUrl.isBlank()) {
             showToast("Start playing a video first to cast")
             return
         }
         viewModelScope.launch {
+            // Local-File-to-Cast Bridge: auto-serve local content:// or file:// files over LAN HTTP Range
+            val castUrl = if (rawUrl.startsWith("content://") || rawUrl.startsWith("file://")) {
+                val lanRes = withContext(Dispatchers.IO) {
+                    lanHttpServer.startWithLocalUri(rawUrl, snap.title.ifBlank { "Kuro Cast" })
+                }
+                lanRes.getOrNull()?.streamUrl ?: run {
+                    showToast("Unable to bridge local file to Wi-Fi Cast server")
+                    return@launch
+                }
+            } else {
+                rawUrl
+            }
             castManager.castMediaTo(
                 device = device,
-                mediaUrl = url,
+                mediaUrl = castUrl,
                 mediaTitle = snap.title,
                 positionMs = snap.positionMs,
                 jwtToken = prefs.value.serverConfig.jwtToken
@@ -1583,7 +2129,12 @@ class KuroViewModel(
         chatObserverJob?.cancel()
         voiceObserverJob?.cancel()
         participantsObserverJob?.cancel()
+        queueObserverJob?.cancel()
+        danmakuObserverJob?.cancel()
         directSyncLoopJob?.cancel()
+        _roomQueue.value = emptyList()
+        _roomDanmaku.value = emptyList()
+        _ntpMetrics.value = NtpSyncMetrics()
     }
 
     private fun generateRoomCode(): String {
@@ -1614,12 +2165,43 @@ class KuroViewModel(
     override fun onCleared() {
         super.onCleared()
         detachRoomObservers()
+        localDanmakuObserverJob?.cancel()
+        chapterExtractionJob?.cancel()
         voiceBeaconJob?.cancel()
         directUploadJob?.cancel()
         voiceController.stopVoiceCapture()
+        lanNsdManager.release()
+        lanHttpServer.stop()
+        filmstripGenerator.release()
         playerController.release()
     }
 }
+
+private fun CloudUpdateEntity.toDomain() = CloudUpdateItem(
+    id = id,
+    storageProfileId = storageProfileId,
+    providerBadge = providerBadge,
+    objectKey = objectKey,
+    seriesTitle = seriesTitle,
+    displayName = displayName,
+    episodeNumber = episodeNumber,
+    resolution = resolution,
+    coverUrl = coverUrl,
+    sizeBytes = sizeBytes,
+    discoveredAtMs = discoveredAtMs,
+    importedToLibrary = importedToLibrary
+)
+
+private fun DanmakuCommentEntity.toDomain() = DanmakuComment(
+    id = id,
+    mediaKey = mediaKey,
+    senderUid = "local",
+    senderName = senderName,
+    text = text,
+    timeMs = timeMs,
+    colorArgb = colorArgb,
+    mode = mode
+)
 
 private fun LocalLibraryEntity.toDomain() = LibraryItem(
     id = id,

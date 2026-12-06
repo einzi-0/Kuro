@@ -2,11 +2,20 @@ package com.example.data.s3
 
 import android.content.Context
 import android.net.Uri
+import com.example.data.local.S3UploadCheckpointDao
+import com.example.data.local.S3UploadCheckpointEntity
 import com.example.data.model.CloudBucketObject
 import com.example.data.model.StorageProfile
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
@@ -16,9 +25,12 @@ import okhttp3.RequestBody.Companion.toRequestBody
 import okio.BufferedSink
 import org.xmlpull.v1.XmlPullParser
 import org.xmlpull.v1.XmlPullParserFactory
+import java.io.FileInputStream
 import java.io.IOException
 import java.io.StringReader
+import java.nio.ByteBuffer
 import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 import kotlin.math.ceil
 import kotlin.math.min
@@ -158,6 +170,61 @@ class UniversalS3Client(
                 }
                 parseListObjectsV2Xml(xml, prefix)
             }
+        }
+    }
+
+    /**
+     * Recursively lists all playable media files across the entire bucket (up to [maxPages] pages)
+     * without folder delimiters using S3 `continuation-token` pagination.
+     */
+    suspend fun listAllMediaObjectsRecursive(
+        profile: StorageProfile,
+        prefix: String = "",
+        maxPages: Int = 5
+    ): Result<List<CloudBucketObject>> = withContext(Dispatchers.IO) {
+        runCatching {
+            require(profile.isConfiguredForS3) { "Configure S3 credentials first." }
+            val discovered = mutableListOf<CloudBucketObject>()
+            var continuationToken: String? = null
+            var page = 0
+            while (page < maxPages) {
+                page++
+                val query = linkedMapOf(
+                    "list-type" to "2",
+                    "max-keys" to "250"
+                )
+                if (prefix.isNotBlank()) query["prefix"] = prefix
+                if (!continuationToken.isNullOrBlank()) {
+                    query["continuation-token"] = continuationToken
+                }
+                val signed = S3SigV4Signer.signHeaders(
+                    method = "GET",
+                    profile = profile,
+                    objectKey = "",
+                    queryParams = query
+                )
+                val req = Request.Builder()
+                    .url(signed.url)
+                    .apply { signed.headers.forEach { (k, v) -> header(k, v) } }
+                    .get()
+                    .build()
+                val xml = httpClient.newCall(req).execute().use { resp ->
+                    val body = resp.body?.string().orEmpty()
+                    if (!resp.isSuccessful) {
+                        val code = extractXmlTag(body, "Code").ifBlank { "HTTP_${resp.code}" }
+                        throw IOException("Recursive scan failed ($code, HTTP ${resp.code})")
+                    }
+                    body
+                }
+                val pageItems = parseListObjectsV2Xml(xml, "").filter { !it.isFolder && it.isMediaFile }
+                discovered.addAll(pageItems)
+
+                val isTruncated = extractXmlTag(xml, "IsTruncated").equals("true", ignoreCase = true)
+                val nextToken = extractXmlTag(xml, "NextContinuationToken")
+                if (!isTruncated || nextToken.isBlank()) break
+                continuationToken = nextToken
+            }
+            discovered.distinctBy { it.key }
         }
     }
 
@@ -348,6 +415,283 @@ class UniversalS3Client(
         }
     }
 
+    /**
+     * 3-Way Parallel Resumable S3 Multipart Upload with Room checkpoint persistence.
+     *
+     * - Resumes from any saved `S3UploadCheckpointEntity` if matching `checkpointId` exists.
+     * - Streams up to 3 parts concurrently via [Semaphore] and positional SAF [FileChannel] reads.
+     * - Supports clean Pause (preserving `uploadId` and completed ETags in Room) without aborting.
+     */
+    suspend fun uploadMultipartResumable(
+        context: Context,
+        profile: StorageProfile,
+        objectKey: String,
+        contentUri: Uri,
+        fileName: String,
+        mimeType: String,
+        fileSizeBytes: Long,
+        checkpointId: String,
+        checkpointDao: S3UploadCheckpointDao?,
+        partSizeBytes: Long = DEFAULT_PART_SIZE_BYTES,
+        maxConcurrency: Int = 3,
+        isPauseRequested: () -> Boolean = { false },
+        onProgress: (S3UploadProgress) -> Unit
+    ): Result<S3UploadedObject> = withContext(Dispatchers.IO) {
+        if (fileSizeBytes <= partSizeBytes) {
+            return@withContext uploadMultipart(
+                context = context,
+                profile = profile,
+                objectKey = objectKey,
+                contentUri = contentUri,
+                mimeType = mimeType,
+                fileSizeBytes = fileSizeBytes,
+                partSizeBytes = partSizeBytes,
+                onProgress = onProgress
+            )
+        }
+
+        var uploadId = ""
+        val totalParts = ceil(fileSizeBytes.toDouble() / partSizeBytes.toDouble()).toInt().coerceAtLeast(1)
+        val completedMap = ConcurrentHashMap<Int, String>()
+        val inFlightBytes = ConcurrentHashMap<Int, Long>()
+        val dbMutex = Mutex()
+
+        try {
+            require(profile.isConfiguredForS3) { "Storage profile is missing S3 credentials." }
+            require(fileSizeBytes > 0L) { "Cannot upload empty file." }
+
+            // 1. Check for resumable Room checkpoint
+            val existing = checkpointDao?.getById(checkpointId)
+            val canResume = existing != null &&
+                existing.profileId == profile.id &&
+                existing.objectKey == objectKey &&
+                existing.totalBytes == fileSizeBytes &&
+                existing.partSizeBytes == partSizeBytes &&
+                existing.uploadId.isNotBlank() &&
+                existing.status != "COMPLETED"
+
+            if (canResume && existing != null) {
+                uploadId = existing.uploadId
+                completedMap.putAll(decodeCompletedParts(existing.completedPartsEncoded))
+            } else {
+                val initSigned = S3SigV4Signer.signHeaders(
+                    method = "POST",
+                    profile = profile,
+                    objectKey = objectKey,
+                    queryParams = mapOf("uploads" to ""),
+                    payloadBytes = ByteArray(0),
+                    extraHeaders = mapOf("content-type" to mimeType)
+                )
+                val initReq = Request.Builder()
+                    .url(initSigned.url)
+                    .apply { initSigned.headers.forEach { (k, v) -> header(k, v) } }
+                    .post(ByteArray(0).toRequestBody(mimeType.toMediaType()))
+                    .build()
+                uploadId = httpClient.newCall(initReq).execute().use { resp ->
+                    val xml = resp.body?.string().orEmpty()
+                    if (!resp.isSuccessful) {
+                        val code = extractXmlTag(xml, "Code").ifBlank { "HTTP_${resp.code}" }
+                        throw IOException("InitiateMultipartUpload failed ($code, HTTP ${resp.code})")
+                    }
+                    extractXmlTag(xml, "UploadId").also {
+                        if (it.isBlank()) throw IOException("S3 InitiateMultipartUpload returned empty UploadId")
+                    }
+                }
+            }
+
+            suspend fun persistCheckpoint(status: String) {
+                val dao = checkpointDao ?: return
+                dbMutex.withLock {
+                    dao.upsert(
+                        S3UploadCheckpointEntity(
+                            checkpointId = checkpointId,
+                            profileId = profile.id,
+                            bucketName = profile.bucketName,
+                            objectKey = objectKey,
+                            uploadId = uploadId,
+                            contentUri = contentUri.toString(),
+                            fileName = fileName,
+                            mimeType = mimeType,
+                            totalBytes = fileSizeBytes,
+                            partSizeBytes = partSizeBytes,
+                            totalParts = totalParts,
+                            completedPartsEncoded = encodeCompletedParts(completedMap),
+                            status = status,
+                            updatedAtMs = System.currentTimeMillis()
+                        )
+                    )
+                }
+            }
+
+            persistCheckpoint("ACTIVE")
+
+            val uploadStartMs = System.currentTimeMillis()
+            val semaphore = Semaphore(maxConcurrency.coerceIn(1, 4))
+
+            fun emitProgress() {
+                var confirmed = 0L
+                for (p in completedMap.keys) {
+                    val pStart = (p - 1L) * partSizeBytes
+                    confirmed += min(partSizeBytes, fileSizeBytes - pStart).coerceAtLeast(0L)
+                }
+                val activeExtra = inFlightBytes.values.sum()
+                val totalUploaded = (confirmed + activeExtra).coerceAtMost(fileSizeBytes)
+                val elapsedMs = (System.currentTimeMillis() - uploadStartMs).coerceAtLeast(250L)
+                onProgress(
+                    S3UploadProgress(
+                        uploadedBytes = totalUploaded,
+                        confirmedBytes = confirmed,
+                        totalBytes = fileSizeBytes,
+                        completedParts = completedMap.size,
+                        totalParts = totalParts,
+                        bytesPerSecond = (totalUploaded * 1000L) / elapsedMs
+                    )
+                )
+            }
+
+            emitProgress()
+
+            val pendingParts = (1..totalParts).filter { !completedMap.containsKey(it) }
+            coroutineScope {
+                val jobs = pendingParts.map { partNum ->
+                    async(Dispatchers.IO) {
+                        semaphore.withPermit {
+                            if (isPauseRequested()) return@withPermit
+                            val offset = (partNum - 1L) * partSizeBytes
+                            val expectedLen = min(partSizeBytes, fileSizeBytes - offset).toInt()
+                            val chunk = readUriSlice(context, contentUri, offset, expectedLen)
+                            val partUrl = S3SigV4Signer.presignUrl(
+                                method = "PUT",
+                                profile = profile,
+                                objectKey = objectKey,
+                                expiresSeconds = 1800,
+                                queryParams = mapOf(
+                                    "partNumber" to partNum.toString(),
+                                    "uploadId" to uploadId
+                                )
+                            )
+                            val eTag = uploadPartWithRetry(
+                                url = partUrl,
+                                partNumber = partNum,
+                                chunk = chunk,
+                                onChunkBytesWritten = { written ->
+                                    inFlightBytes[partNum] = written
+                                    emitProgress()
+                                }
+                            )
+                            inFlightBytes.remove(partNum)
+                            completedMap[partNum] = eTag
+                            persistCheckpoint("ACTIVE")
+                            emitProgress()
+                        }
+                    }
+                }
+                jobs.awaitAll()
+            }
+
+            if (isPauseRequested() || completedMap.size < totalParts) {
+                persistCheckpoint("PAUSED")
+                return@withContext Result.failure(UploadPausedException("Upload paused — ${completedMap.size}/$totalParts parts saved."))
+            }
+
+            // 3. CompleteMultipartUpload
+            val completeXml = buildCompleteMultipartXml(completedMap.entries.map { it.key to it.value })
+            val completeBytes = completeXml.toByteArray(Charsets.UTF_8)
+            val completeSigned = S3SigV4Signer.signHeaders(
+                method = "POST",
+                profile = profile,
+                objectKey = objectKey,
+                queryParams = mapOf("uploadId" to uploadId),
+                payloadBytes = completeBytes,
+                extraHeaders = mapOf("content-type" to "application/xml")
+            )
+            val completeReq = Request.Builder()
+                .url(completeSigned.url)
+                .apply { completeSigned.headers.forEach { (k, v) -> header(k, v) } }
+                .post(completeBytes.toRequestBody("application/xml".toMediaType()))
+                .build()
+            httpClient.newCall(completeReq).execute().use { resp ->
+                if (!resp.isSuccessful) {
+                    val xml = resp.body?.string().orEmpty()
+                    val code = extractXmlTag(xml, "Code").ifBlank { "HTTP_${resp.code}" }
+                    throw IOException("CompleteMultipartUpload failed ($code, HTTP ${resp.code})")
+                }
+            }
+
+            checkpointDao?.deleteById(checkpointId)
+            val playbackUrl = S3SigV4Signer.buildPlaybackUrl(profile, objectKey)
+            val expiresAtMs = System.currentTimeMillis() + profile.presignedUrlExpiryHours.coerceIn(1, 168) * 3_600_000L
+            Result.success(S3UploadedObject(objectKey, playbackUrl, fileSizeBytes, expiresAtMs))
+        } catch (e: CancellationException) {
+            if (isPauseRequested() && uploadId.isNotBlank()) {
+                runCatching {
+                    checkpointDao?.upsert(
+                        S3UploadCheckpointEntity(
+                            checkpointId = checkpointId,
+                            profileId = profile.id,
+                            bucketName = profile.bucketName,
+                            objectKey = objectKey,
+                            uploadId = uploadId,
+                            contentUri = contentUri.toString(),
+                            fileName = fileName,
+                            mimeType = mimeType,
+                            totalBytes = fileSizeBytes,
+                            partSizeBytes = partSizeBytes,
+                            totalParts = totalParts,
+                            completedPartsEncoded = encodeCompletedParts(completedMap),
+                            status = "PAUSED",
+                            updatedAtMs = System.currentTimeMillis()
+                        )
+                    )
+                }
+            } else if (uploadId.isNotBlank()) {
+                runCatching { abortMultipart(profile, objectKey, uploadId) }
+                runCatching { checkpointDao?.deleteById(checkpointId) }
+            }
+            throw e
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    private fun readUriSlice(context: Context, uri: Uri, offset: Long, length: Int): ByteArray {
+        context.contentResolver.openFileDescriptor(uri, "r")?.use { pfd ->
+            FileInputStream(pfd.fileDescriptor).use { fis ->
+                val ch = fis.channel
+                val bb = ByteBuffer.allocate(length)
+                var pos = offset
+                while (bb.hasRemaining()) {
+                    val n = ch.read(bb, pos)
+                    if (n <= 0) break
+                    pos += n
+                }
+                bb.flip()
+                val out = ByteArray(bb.remaining())
+                bb.get(out)
+                return out
+            }
+        }
+        // Fallback sequential skip for non-FileChannel providers
+        context.contentResolver.openInputStream(uri)?.use { ins ->
+            var skipped = 0L
+            while (skipped < offset) {
+                val n = ins.skip(offset - skipped)
+                if (n <= 0L) break
+                skipped += n
+            }
+            val buf = ByteArray(length)
+            var readTotal = 0
+            while (readTotal < length) {
+                val n = ins.read(buf, readTotal, length - readTotal)
+                if (n == -1) break
+                readTotal += n
+            }
+            return if (readTotal == length) buf else buf.copyOf(readTotal)
+        } ?: throw IOException("Unable to read slice from selected video")
+    }
+
+    class UploadPausedException(message: String) : IOException(message)
+
     private suspend fun uploadPartWithRetry(
         url: String,
         partNumber: Int,
@@ -458,6 +802,21 @@ class UniversalS3Client(
                 }
                 append("</CompleteMultipartUpload>")
             }
+        }
+
+        fun encodeCompletedParts(parts: Map<Int, String>): String =
+            parts.entries.sortedBy { it.key }
+                .joinToString(";") { "${it.key}:${it.value.trim('"')}" }
+
+        fun decodeCompletedParts(encoded: String): Map<Int, String> {
+            if (encoded.isBlank()) return emptyMap()
+            return encoded.split(";").mapNotNull { entry ->
+                val idx = entry.indexOf(':')
+                if (idx <= 0) return@mapNotNull null
+                val num = entry.substring(0, idx).toIntOrNull() ?: return@mapNotNull null
+                val etag = entry.substring(idx + 1).trim()
+                if (etag.isBlank()) null else num to etag
+            }.toMap()
         }
 
         fun extractXmlTag(xml: String, tagName: String): String {

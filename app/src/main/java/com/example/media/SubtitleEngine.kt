@@ -6,6 +6,7 @@ import com.example.data.model.VideoAspectMode
 import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
+import kotlin.math.pow
 
 enum class SubtitleFormat(val label: String) {
     ASS("ASS / SSA"),
@@ -20,6 +21,7 @@ data class AssStyleDefinition(
     val fontName: String = "",
     val fontSize: Float = 20f,
     val primaryColor: Color? = null,
+    val secondaryColor: Color? = null,
     val outlineColor: Color? = null,
     val backColor: Color? = null,
     val isBold: Boolean = false,
@@ -35,6 +37,78 @@ data class AssStyleDefinition(
 )
 
 @Immutable
+sealed interface AssVectorCommand {
+    data class MoveTo(val x: Float, val y: Float) : AssVectorCommand
+    data class LineTo(val x: Float, val y: Float) : AssVectorCommand
+    data class CubicTo(
+        val x1: Float, val y1: Float,
+        val x2: Float, val y2: Float,
+        val x3: Float, val y3: Float
+    ) : AssVectorCommand
+}
+
+@Immutable
+data class AssVectorDrawing(
+    val scalePower: Int = 1, // \p1 => 1x, \p2 => /2, \p3 => /4, \p4 => /8
+    val commands: List<AssVectorCommand> = emptyList()
+)
+
+@Immutable
+data class AssFadeSpec(
+    val isComplex: Boolean = false,
+    val fadeInMs: Long = 0L,
+    val fadeOutMs: Long = 0L,
+    // Complex \fade(a1, a2, a3, t1, t2, t3, t4) — values 0..255 (ASS 0=opaque, 255=transparent)
+    val a1: Int = 255,
+    val a2: Int = 0,
+    val a3: Int = 255,
+    val t1: Long = 0L,
+    val t2: Long = 0L,
+    val t3: Long = 0L,
+    val t4: Long = 0L
+)
+
+@Immutable
+data class AssTransformSpec(
+    val t1Ms: Long = 0L,
+    val t2Ms: Long = 0L,
+    val accel: Float = 1f,
+    val targetScaleX: Float? = null,
+    val targetScaleY: Float? = null,
+    val targetRotationZ: Float? = null,
+    val targetAlphaFactor: Float? = null,
+    val targetPrimaryColor: Color? = null,
+    val targetBorderWidth: Float? = null
+)
+
+@Immutable
+data class AssClipRect(
+    val x1: Float,
+    val y1: Float,
+    val x2: Float,
+    val y2: Float,
+    val inverse: Boolean = false
+)
+
+@Immutable
+data class KaraokeSyllable(
+    val text: String,
+    val startOffsetMs: Long,
+    val durationMs: Long,
+    val isSweep: Boolean = true // \kf / \K smooth wipe vs \k instant highlight
+)
+
+@Immutable
+data class EvaluatedCueStyle(
+    val alpha: Float,
+    val scaleX: Float,
+    val scaleY: Float,
+    val rotationZDeg: Float,
+    val primaryColor: Color?,
+    val borderWidthAss: Float?
+)
+
+@Immutable
 data class SubtitleCue(
     val startMs: Long,
     val endMs: Long,
@@ -44,6 +118,7 @@ data class SubtitleCue(
     val isUnderline: Boolean = false,
     val isStrikeOut: Boolean = false,
     val inlineColor: Color? = null,
+    val secondaryColor: Color? = null,
     val outlineColor: Color? = null,
     val backColor: Color? = null,
     val styleName: String = "Default",
@@ -57,14 +132,24 @@ data class SubtitleCue(
     val fontSizeAss: Float? = null,
     val borderWidthAss: Float? = null,
     val shadowDepthAss: Float? = null,
+    val scaleXPercent: Float = 100f,
+    val scaleYPercent: Float = 100f,
     val rotationZDeg: Float = 0f,
     val alphaFactor: Float = 1f,
     val marginL: Float? = null,
     val marginR: Float? = null,
     val marginV: Float? = null,
-    val layer: Int = 0
+    val layer: Int = 0,
+    // v1.0003 Advanced ASS Typesetting
+    val vectorDrawing: AssVectorDrawing? = null,
+    val fadeSpec: AssFadeSpec? = null,
+    val transforms: List<AssTransformSpec> = emptyList(),
+    val clipRect: AssClipRect? = null,
+    val karaokeSyllables: List<KaraokeSyllable> = emptyList()
 ) {
     val isPositioned: Boolean get() = posX != null && posY != null
+    val isVectorDrawing: Boolean get() = vectorDrawing != null && vectorDrawing.commands.isNotEmpty()
+    val hasKaraoke: Boolean get() = karaokeSyllables.isNotEmpty()
 }
 
 @Immutable
@@ -89,14 +174,20 @@ data class VideoViewportRect(
 data class ProjectedAssPoint(
     val xPx: Float,
     val yPx: Float,
+    val scaleX: Float,
     val scaleY: Float
 )
 
 /**
- * Native subtitle engine supporting SubStation Alpha (.ass/.ssa), SubRip (.srt), and WebVTT (.vtt)
- * with full ASS [Script Info], [V4+ Styles], spatial positioning (\pos, \move, \an1..\an9, \frz),
- * inline formatting (\bord, \shad, \fs, \1c, \3c, \4c, \alpha, \b, \i, \u, \s), dual-subtitle
- * resolution, and aspect/crop-aware coordinate projection onto the active video surface.
+ * Full-featured native subtitle engine supporting SubStation Alpha (.ass/.ssa), SubRip (.srt),
+ * and WebVTT (.vtt) with:
+ * - ASS [Script Info], [V4+ Styles], spatial positioning (\pos, \move, \an1..\an9, \frz)
+ * - Vector Drawing Paths (\p1..\p4: m, l, b, n, s)
+ * - Animated Tag Transforms (\t(t1, t2, accel, tags))
+ * - Opacity Fades (\fad, \fade)
+ * - Karaoke Sweeps (\k, \kf, \ko, \K)
+ * - Rectangular Clip Masks (\clip, \iclip)
+ * - Dual-subtitle resolution & aspect/crop-aware viewport coordinate projection
  */
 object SubtitleEngine {
 
@@ -112,6 +203,7 @@ object SubtitleEngine {
     private val assAlignRegex = Regex("""\\an([1-9])""", RegexOption.IGNORE_CASE)
     private val assLegacyAlignRegex = Regex("""\\a(\d{1,2})(?!n)""", RegexOption.IGNORE_CASE)
     private val assPrimaryColorRegex = Regex("""\\(?:1?c)&H([0-9A-Fa-f]{6,8})&""", RegexOption.IGNORE_CASE)
+    private val assSecondaryColorRegex = Regex("""\\2c&H([0-9A-Fa-f]{6,8})&""", RegexOption.IGNORE_CASE)
     private val assOutlineColorRegex = Regex("""\\3c&H([0-9A-Fa-f]{6,8})&""", RegexOption.IGNORE_CASE)
     private val assBackColorRegex = Regex("""\\4c&H([0-9A-Fa-f]{6,8})&""", RegexOption.IGNORE_CASE)
     private val assAlphaRegex = Regex("""\\(?:1a|alpha)&H([0-9A-Fa-f]{2})&""", RegexOption.IGNORE_CASE)
@@ -119,7 +211,20 @@ object SubtitleEngine {
     private val assBorderRegex = Regex("""\\(?:x|y)?bord(\d+(?:\.\d+)?)""", RegexOption.IGNORE_CASE)
     private val assShadowRegex = Regex("""\\(?:x|y)?shad(-?\d+(?:\.\d+)?)""", RegexOption.IGNORE_CASE)
     private val assRotationRegex = Regex("""\\frz?(-?\d+(?:\.\d+)?)""", RegexOption.IGNORE_CASE)
-    private val assDrawingModeRegex = Regex("""\\p([1-9])""", RegexOption.IGNORE_CASE)
+    private val assScaleXRegex = Regex("""\\fscx(\d+(?:\.\d+)?)""", RegexOption.IGNORE_CASE)
+    private val assScaleYRegex = Regex("""\\fscy(\d+(?:\.\d+)?)""", RegexOption.IGNORE_CASE)
+    private val assDrawingModeRegex = Regex("""\\p([1-4])""", RegexOption.IGNORE_CASE)
+    private val assFadRegex = Regex("""\\fad\(\s*(\d+)\s*,\s*(\d+)\s*\)""", RegexOption.IGNORE_CASE)
+    private val assFadeComplexRegex = Regex(
+        """\\fade\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)\s*\)""",
+        RegexOption.IGNORE_CASE
+    )
+    private val assTransformRegex = Regex("""\\t\(([^)]+)\)""", RegexOption.IGNORE_CASE)
+    private val assClipRectRegex = Regex(
+        """\\(i?)clip\(\s*(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)\s*\)""",
+        RegexOption.IGNORE_CASE
+    )
+    private val assKaraokeTagRegex = Regex("""\\(kf|ko|K|k)(\d+)""")
     private val htmlTagRegex = Regex("""<[^>]+>""")
 
     fun parse(content: String, trackName: String = "External Subtitle"): LoadedSubtitleTrack {
@@ -148,16 +253,10 @@ object SubtitleEngine {
         val adjustedMs = positionMs + syncOffsetMs
         return track.cues
             .filter { adjustedMs in it.startMs..it.endMs }
-            .distinctBy { "${it.text.trim()}|${it.alignment}|${it.posX}|${it.posY}" }
+            .distinctBy { "${it.text.trim()}|${it.alignment}|${it.posX}|${it.posY}|${it.isVectorDrawing}" }
             .sortedBy { it.layer }
     }
 
-    /**
-     * Single-source-of-truth subtitle selector to guarantee zero duplicate subtitle rendering:
-     * - Returns empty when subtitles are disabled.
-     * - When an external ASS/SRT/VTT track is loaded, renders ONLY the external track (suppressing embedded cues).
-     * - Otherwise renders deduplicated embedded Media3 cues.
-     */
     fun resolveVisibleCues(
         subtitlesEnabled: Boolean,
         externalTrack: LoadedSubtitleTrack?,
@@ -179,10 +278,6 @@ object SubtitleEngine {
         return listOf(SubtitleCue(startMs = 0L, endMs = 1L, text = cleanedLines.joinToString("\n")))
     }
 
-    /**
-     * Secondary subtitle track resolution for Dual Subtitle language study mode.
-     * Always aligns secondary dialogue to top-center (\an8) unless explicitly disabled.
-     */
     fun resolveSecondaryCues(
         subtitlesEnabled: Boolean,
         dualEnabled: Boolean,
@@ -192,14 +287,230 @@ object SubtitleEngine {
     ): List<SubtitleCue> {
         if (!subtitlesEnabled || !dualEnabled || secondaryTrack == null) return emptyList()
         return activeCuesAt(secondaryTrack, positionMs, syncOffsetMs)
+            .filterNot { it.isVectorDrawing }
             .map { cue -> cue.copy(alignment = 8, posX = null, posY = null) }
     }
 
     /**
-     * Computes the exact rendered video rectangle inside the player container,
-     * factoring in natural video aspect ratio and the active VideoAspectMode (Fit / Fill-Crop / Stretch / 16:9 / 4:3).
-     * ASS positioned cues (\pos, \move) are projected onto this rectangle so signs stay locked to the video frame.
+     * Evaluates time-dependent ASS properties (\fad, \fade, \t animated transforms)
+     * for [cue] at [playbackMs].
      */
+    fun evaluateDynamicStyle(cue: SubtitleCue, playbackMs: Long): EvaluatedCueStyle {
+        val elapsedMs = (playbackMs - cue.startMs).coerceAtLeast(0L)
+        val durationMs = (cue.endMs - cue.startMs).coerceAtLeast(1L)
+
+        var alpha = cue.alphaFactor
+        var scaleX = cue.scaleXPercent / 100f
+        var scaleY = cue.scaleYPercent / 100f
+        var rotation = cue.rotationZDeg
+        var color = cue.inlineColor
+        var border = cue.borderWidthAss
+
+        // Apply \t(...) animated transforms
+        for (tr in cue.transforms) {
+            val tStart = tr.t1Ms
+            val tEnd = if (tr.t2Ms > tStart) tr.t2Ms else durationMs
+            val rawProgress = ((elapsedMs - tStart).toFloat() / (tEnd - tStart).coerceAtLeast(1L).toFloat())
+                .coerceIn(0f, 1f)
+            val eased = if (abs(tr.accel - 1f) > 0.01f && tr.accel > 0f) {
+                rawProgress.toDouble().pow(tr.accel.toDouble()).toFloat()
+            } else {
+                rawProgress
+            }
+            if (tr.targetScaleX != null) {
+                scaleX = lerp(scaleX, tr.targetScaleX / 100f, eased)
+            }
+            if (tr.targetScaleY != null) {
+                scaleY = lerp(scaleY, tr.targetScaleY / 100f, eased)
+            }
+            if (tr.targetRotationZ != null) {
+                rotation = lerp(rotation, tr.targetRotationZ, eased)
+            }
+            if (tr.targetAlphaFactor != null) {
+                alpha = lerp(alpha, tr.targetAlphaFactor, eased)
+            }
+            if (tr.targetBorderWidth != null && border != null) {
+                border = lerp(border, tr.targetBorderWidth, eased)
+            }
+            if (tr.targetPrimaryColor != null && color != null) {
+                color = lerpColor(color, tr.targetPrimaryColor, eased)
+            } else if (tr.targetPrimaryColor != null && eased > 0.5f) {
+                color = tr.targetPrimaryColor
+            }
+        }
+
+        // Apply \fad / \fade opacity envelope
+        val fade = cue.fadeSpec
+        if (fade != null) {
+            val fadeMultiplier = if (!fade.isComplex) {
+                val inMult = if (fade.fadeInMs > 0L && elapsedMs < fade.fadeInMs) {
+                    (elapsedMs.toFloat() / fade.fadeInMs.toFloat()).coerceIn(0f, 1f)
+                } else {
+                    1f
+                }
+                val remainingMs = (durationMs - elapsedMs).coerceAtLeast(0L)
+                val outMult = if (fade.fadeOutMs > 0L && remainingMs < fade.fadeOutMs) {
+                    (remainingMs.toFloat() / fade.fadeOutMs.toFloat()).coerceIn(0f, 1f)
+                } else {
+                    1f
+                }
+                min(inMult, outMult)
+            } else {
+                val assAlpha = when {
+                    elapsedMs <= fade.t1 -> fade.a1.toFloat()
+                    elapsedMs < fade.t2 -> lerp(
+                        fade.a1.toFloat(),
+                        fade.a2.toFloat(),
+                        (elapsedMs - fade.t1).toFloat() / (fade.t2 - fade.t1).coerceAtLeast(1L).toFloat()
+                    )
+                    elapsedMs <= fade.t3 -> fade.a2.toFloat()
+                    elapsedMs < fade.t4 -> lerp(
+                        fade.a2.toFloat(),
+                        fade.a3.toFloat(),
+                        (elapsedMs - fade.t3).toFloat() / (fade.t4 - fade.t3).coerceAtLeast(1L).toFloat()
+                    )
+                    else -> fade.a3.toFloat()
+                }
+                (1f - (assAlpha / 255f)).coerceIn(0f, 1f)
+            }
+            alpha *= fadeMultiplier
+        }
+
+        return EvaluatedCueStyle(
+            alpha = alpha.coerceIn(0f, 1f),
+            scaleX = scaleX.coerceIn(0.1f, 5f),
+            scaleY = scaleY.coerceIn(0.1f, 5f),
+            rotationZDeg = rotation,
+            primaryColor = color,
+            borderWidthAss = border
+        )
+    }
+
+    /**
+     * Parses ASS vector drawing commands (`m`, `l`, `b`, `n`, `s`) into structured [AssVectorCommand]s.
+     */
+    fun parseAssVectorCommands(rawPathBody: String): List<AssVectorCommand> {
+        val tokens = rawPathBody.trim().split(Regex("\\s+")).filter { it.isNotEmpty() }
+        if (tokens.isEmpty()) return emptyList()
+
+        val commands = mutableListOf<AssVectorCommand>()
+        var mode = ""
+        var i = 0
+        while (i < tokens.size) {
+            val tok = tokens[i].lowercase()
+            if (tok.length == 1 && tok[0] in setOf('m', 'n', 'l', 'b', 's', 'p', 'c')) {
+                mode = tok
+                i++
+                continue
+            }
+            when (mode) {
+                "m", "n" -> {
+                    val x = tokens.getOrNull(i)?.toFloatOrNull()
+                    val y = tokens.getOrNull(i + 1)?.toFloatOrNull()
+                    if (x != null && y != null) {
+                        commands.add(AssVectorCommand.MoveTo(x, y))
+                        i += 2
+                    } else {
+                        i++
+                    }
+                }
+                "l", "s", "p" -> {
+                    val x = tokens.getOrNull(i)?.toFloatOrNull()
+                    val y = tokens.getOrNull(i + 1)?.toFloatOrNull()
+                    if (x != null && y != null) {
+                        commands.add(AssVectorCommand.LineTo(x, y))
+                        i += 2
+                    } else {
+                        i++
+                    }
+                }
+                "b" -> {
+                    val x1 = tokens.getOrNull(i)?.toFloatOrNull()
+                    val y1 = tokens.getOrNull(i + 1)?.toFloatOrNull()
+                    val x2 = tokens.getOrNull(i + 2)?.toFloatOrNull()
+                    val y2 = tokens.getOrNull(i + 3)?.toFloatOrNull()
+                    val x3 = tokens.getOrNull(i + 4)?.toFloatOrNull()
+                    val y3 = tokens.getOrNull(i + 5)?.toFloatOrNull()
+                    if (x1 != null && y1 != null && x2 != null && y2 != null && x3 != null && y3 != null) {
+                        commands.add(AssVectorCommand.CubicTo(x1, y1, x2, y2, x3, y3))
+                        i += 6
+                    } else {
+                        i++
+                    }
+                }
+                else -> i++
+            }
+        }
+        return commands
+    }
+
+    /**
+     * Parses ASS karaoke syllables (`{\k45}Ku{\kf60}ro`) into sequential timed syllables.
+     */
+    fun parseKaraokeSyllables(rawText: String): List<KaraokeSyllable> {
+        if (!assKaraokeTagRegex.containsMatchIn(rawText)) return emptyList()
+        val syllables = mutableListOf<KaraokeSyllable>()
+        var curOffsetMs = 0L
+        var lastIndex = 0
+        var pendingDurMs = 0L
+        var pendingSweep = true
+        var sawFirst = false
+
+        val blockMatches = assTagBlockRegex.findAll(rawText).toList()
+        for (match in blockMatches) {
+            val textBefore = rawText.substring(lastIndex, match.range.first)
+                .replace("\\N", "\n")
+                .replace("\\n", "\n")
+                .replace("\\h", " ")
+            if (sawFirst && textBefore.isNotEmpty()) {
+                syllables.add(
+                    KaraokeSyllable(
+                        text = textBefore,
+                        startOffsetMs = curOffsetMs,
+                        durationMs = pendingDurMs.coerceAtLeast(10L),
+                        isSweep = pendingSweep
+                    )
+                )
+                curOffsetMs += pendingDurMs
+            } else if (!sawFirst && textBefore.isNotEmpty()) {
+                syllables.add(
+                    KaraokeSyllable(
+                        text = textBefore,
+                        startOffsetMs = 0L,
+                        durationMs = 1L,
+                        isSweep = false
+                    )
+                )
+            }
+
+            val kMatch = assKaraokeTagRegex.find(match.groupValues[1])
+            if (kMatch != null) {
+                val tag = kMatch.groupValues[1]
+                val centis = kMatch.groupValues[2].toLongOrNull() ?: 0L
+                pendingDurMs = centis * 10L
+                pendingSweep = tag == "kf" || tag == "K"
+                sawFirst = true
+            }
+            lastIndex = match.range.last + 1
+        }
+
+        val tailText = rawText.substring(lastIndex)
+            .replace("\\N", "\n")
+            .replace("\\n", "\n")
+            .replace("\\h", " ")
+        if (sawFirst && tailText.isNotEmpty()) {
+            syllables.add(
+                KaraokeSyllable(
+                    text = tailText,
+                    startOffsetMs = curOffsetMs,
+                    durationMs = pendingDurMs.coerceAtLeast(10L),
+                    isSweep = pendingSweep
+                )
+            )
+        }
+        return syllables
+    }
+
     fun computeRenderedVideoRect(
         containerWidth: Float,
         containerHeight: Float,
@@ -265,10 +576,6 @@ object SubtitleEngine {
         }
     }
 
-    /**
-     * Evaluates a cue's current ASS script coordinates (interpolating \move over time if present)
-     * and projects them onto the active VideoViewportRect in screen pixels.
-     */
     fun projectAssPoint(
         cue: SubtitleCue,
         playbackMs: Long,
@@ -302,6 +609,7 @@ object SubtitleEngine {
         return ProjectedAssPoint(
             xPx = viewport.left + curX * scaleX,
             yPx = viewport.top + curY * scaleY,
+            scaleX = scaleX,
             scaleY = scaleY
         )
     }
@@ -355,14 +663,10 @@ object SubtitleEngine {
                 section == "[v4+ styles]" || section == "[v4 styles]" -> {
                     when {
                         line.startsWith("Format:", ignoreCase = true) -> {
-                            styleFormatColumns = line.substringAfter(":")
-                                .split(",")
-                                .map { it.trim() }
+                            styleFormatColumns = line.substringAfter(":").split(",").map { it.trim() }
                         }
                         line.startsWith("Style:", ignoreCase = true) -> {
-                            val values = line.substringAfter(":")
-                                .split(",")
-                                .map { it.trim() }
+                            val values = line.substringAfter(":").split(",").map { it.trim() }
                             val colMap = styleFormatColumns.indices.associate { idx ->
                                 styleFormatColumns[idx].lowercase() to values.getOrElse(idx) { "" }
                             }
@@ -372,6 +676,7 @@ object SubtitleEngine {
                                 fontName = colMap["fontname"].orEmpty(),
                                 fontSize = colMap["fontsize"]?.toFloatOrNull() ?: 20f,
                                 primaryColor = parseAssStyleColor(colMap["primarycolour"]),
+                                secondaryColor = parseAssStyleColor(colMap["secondarycolour"]),
                                 outlineColor = parseAssStyleColor(colMap["outlinecolour"]),
                                 backColor = parseAssStyleColor(colMap["backcolour"]),
                                 isBold = (colMap["bold"]?.toIntOrNull() ?: 0) != 0,
@@ -392,9 +697,7 @@ object SubtitleEngine {
                 section == "[events]" || line.startsWith("Dialogue:", ignoreCase = true) -> {
                     when {
                         line.startsWith("Format:", ignoreCase = true) -> {
-                            eventFormatColumns = line.substringAfter(":")
-                                .split(",")
-                                .map { it.trim() }
+                            eventFormatColumns = line.substringAfter(":").split(",").map { it.trim() }
                         }
                         line.startsWith("Dialogue:", ignoreCase = true) -> {
                             val payload = line.substringAfter(":").trimStart()
@@ -411,15 +714,15 @@ object SubtitleEngine {
                             val baseStyle = styles[styleName] ?: styles["Default"] ?: AssStyleDefinition()
                             val rawText = colMap["text"].orEmpty()
 
-                            // Skip ASS vector drawing commands (\p1..\p4) — they are raw path coordinates, not readable text
-                            if (assDrawingModeRegex.containsMatchIn(rawText)) continue
-
                             val tagContents = assTagBlockRegex.findAll(rawText)
                                 .map { it.groupValues[1] }
                                 .joinToString("")
 
-                            val posMatch = assPosRegex.find(tagContents)
-                            val moveMatch = assMoveRegex.find(tagContents)
+                            // Strip \t(...) contents when reading base tags so targets don't overwrite initial state
+                            val baseTagContents = assTransformRegex.replace(tagContents, "")
+
+                            val posMatch = assPosRegex.find(baseTagContents)
+                            val moveMatch = assMoveRegex.find(baseTagContents)
                             var posX: Float? = null
                             var posY: Float? = null
                             var moveEndX: Float? = null
@@ -444,72 +747,112 @@ object SubtitleEngine {
                             if (moveEndX != null) maxCoordX = max(maxCoordX, moveEndX)
                             if (moveEndY != null) maxCoordY = max(maxCoordY, moveEndY)
 
-                            val alignment = assAlignRegex.find(tagContents)?.groupValues?.getOrNull(1)?.toIntOrNull()
-                                ?: assLegacyAlignRegex.find(tagContents)?.groupValues?.getOrNull(1)?.toIntOrNull()
+                            val alignment = assAlignRegex.find(baseTagContents)?.groupValues?.getOrNull(1)?.toIntOrNull()
+                                ?: assLegacyAlignRegex.find(baseTagContents)?.groupValues?.getOrNull(1)?.toIntOrNull()
                                     ?.let { mapLegacySsaAlignment(it) }
                                 ?: baseStyle.alignment
 
                             val isItalic = when {
-                                tagContents.contains("\\i1", ignoreCase = true) -> true
-                                tagContents.contains("\\i0", ignoreCase = true) -> false
+                                baseTagContents.contains("\\i1", ignoreCase = true) -> true
+                                baseTagContents.contains("\\i0", ignoreCase = true) -> false
                                 else -> baseStyle.isItalic
                             }
                             val isBold = when {
-                                tagContents.contains("\\b1", ignoreCase = true) -> true
-                                tagContents.contains("\\b0", ignoreCase = true) -> false
+                                baseTagContents.contains("\\b1", ignoreCase = true) -> true
+                                baseTagContents.contains("\\b0", ignoreCase = true) -> false
                                 else -> baseStyle.isBold
                             }
                             val isUnderline = when {
-                                tagContents.contains("\\u1", ignoreCase = true) -> true
-                                tagContents.contains("\\u0", ignoreCase = true) -> false
+                                baseTagContents.contains("\\u1", ignoreCase = true) -> true
+                                baseTagContents.contains("\\u0", ignoreCase = true) -> false
                                 else -> baseStyle.isUnderline
                             }
                             val isStrikeOut = when {
-                                tagContents.contains("\\s1", ignoreCase = true) -> true
-                                tagContents.contains("\\s0", ignoreCase = true) -> false
+                                baseTagContents.contains("\\s1", ignoreCase = true) -> true
+                                baseTagContents.contains("\\s0", ignoreCase = true) -> false
                                 else -> baseStyle.isStrikeOut
                             }
 
-                            val primaryColor = assPrimaryColorRegex.find(tagContents)?.groupValues?.getOrNull(1)
+                            val primaryColor = assPrimaryColorRegex.find(baseTagContents)?.groupValues?.getOrNull(1)
                                 ?.let { parseAssHexColor(it) } ?: baseStyle.primaryColor
-                            val outlineColor = assOutlineColorRegex.find(tagContents)?.groupValues?.getOrNull(1)
+                            val secondaryColor = assSecondaryColorRegex.find(baseTagContents)?.groupValues?.getOrNull(1)
+                                ?.let { parseAssHexColor(it) } ?: baseStyle.secondaryColor
+                            val outlineColor = assOutlineColorRegex.find(baseTagContents)?.groupValues?.getOrNull(1)
                                 ?.let { parseAssHexColor(it) } ?: baseStyle.outlineColor
-                            val backColor = assBackColorRegex.find(tagContents)?.groupValues?.getOrNull(1)
+                            val backColor = assBackColorRegex.find(baseTagContents)?.groupValues?.getOrNull(1)
                                 ?.let { parseAssHexColor(it) } ?: baseStyle.backColor
-                            val alphaFactor = assAlphaRegex.find(tagContents)?.groupValues?.getOrNull(1)
+                            val alphaFactor = assAlphaRegex.find(baseTagContents)?.groupValues?.getOrNull(1)
                                 ?.toIntOrNull(16)?.let { assAlpha -> 1f - (assAlpha / 255f) } ?: 1f
 
-                            val fontSizeAss = assFontSizeRegex.find(tagContents)?.groupValues?.getOrNull(1)?.toFloatOrNull()
+                            val fontSizeAss = assFontSizeRegex.find(baseTagContents)?.groupValues?.getOrNull(1)?.toFloatOrNull()
                                 ?: baseStyle.fontSize
-                            val borderWidthAss = assBorderRegex.find(tagContents)?.groupValues?.getOrNull(1)?.toFloatOrNull()
+                            val borderWidthAss = assBorderRegex.find(baseTagContents)?.groupValues?.getOrNull(1)?.toFloatOrNull()
                                 ?: baseStyle.borderWidth
-                            val shadowDepthAss = assShadowRegex.find(tagContents)?.groupValues?.getOrNull(1)?.toFloatOrNull()
+                            val shadowDepthAss = assShadowRegex.find(baseTagContents)?.groupValues?.getOrNull(1)?.toFloatOrNull()
                                 ?: baseStyle.shadowDepth
-                            val rotationZDeg = assRotationRegex.find(tagContents)?.groupValues?.getOrNull(1)?.toFloatOrNull()
+                            val scaleXPercent = assScaleXRegex.find(baseTagContents)?.groupValues?.getOrNull(1)?.toFloatOrNull()
+                                ?: 100f
+                            val scaleYPercent = assScaleYRegex.find(baseTagContents)?.groupValues?.getOrNull(1)?.toFloatOrNull()
+                                ?: 100f
+                            val rotationZDeg = assRotationRegex.find(baseTagContents)?.groupValues?.getOrNull(1)?.toFloatOrNull()
                                 ?: 0f
+
+                            // Parse \fad / \fade
+                            val fadeSpec = parseFadeSpec(baseTagContents)
+
+                            // Parse \t(...) animated transforms
+                            val transforms = parseTransformSpecs(tagContents)
+
+                            // Parse \clip / \iclip
+                            val clipRect = assClipRectRegex.find(baseTagContents)?.let { cm ->
+                                AssClipRect(
+                                    x1 = cm.groupValues[2].toFloatOrNull() ?: 0f,
+                                    y1 = cm.groupValues[3].toFloatOrNull() ?: 0f,
+                                    x2 = cm.groupValues[4].toFloatOrNull() ?: 0f,
+                                    y2 = cm.groupValues[5].toFloatOrNull() ?: 0f,
+                                    inverse = cm.groupValues[1].equals("i", ignoreCase = true)
+                                )
+                            }
 
                             val eventMarginL = colMap["marginl"]?.toFloatOrNull()?.takeIf { it > 0f } ?: baseStyle.marginL
                             val eventMarginR = colMap["marginr"]?.toFloatOrNull()?.takeIf { it > 0f } ?: baseStyle.marginR
                             val eventMarginV = colMap["marginv"]?.toFloatOrNull()?.takeIf { it > 0f } ?: baseStyle.marginV
 
-                            val cleanText = rawText
+                            val cleanBody = rawText
                                 .replace(assTagBlockRegex, "")
                                 .replace("\\N", "\n")
                                 .replace("\\n", "\n")
                                 .replace("\\h", " ")
                                 .trim()
 
-                            if (cleanText.isNotEmpty()) {
+                            // Check if this Dialogue line is an ASS Vector Drawing (\p1..4)
+                            val drawingMatch = assDrawingModeRegex.find(baseTagContents)
+                            val vectorDrawing = if (drawingMatch != null) {
+                                val power = drawingMatch.groupValues[1].toIntOrNull()?.coerceIn(1, 4) ?: 1
+                                val cmds = parseAssVectorCommands(cleanBody)
+                                if (cmds.isNotEmpty()) AssVectorDrawing(scalePower = power, commands = cmds) else null
+                            } else {
+                                null
+                            }
+
+                            val karaokeSyllables = if (vectorDrawing == null) {
+                                parseKaraokeSyllables(rawText)
+                            } else {
+                                emptyList()
+                            }
+
+                            if (cleanBody.isNotEmpty() || vectorDrawing != null) {
                                 cues.add(
                                     SubtitleCue(
                                         startMs = startMs,
                                         endMs = endMs,
-                                        text = cleanText,
+                                        text = if (vectorDrawing != null) "" else cleanBody,
                                         isItalic = isItalic,
                                         isBold = isBold,
                                         isUnderline = isUnderline,
                                         isStrikeOut = isStrikeOut,
                                         inlineColor = primaryColor,
+                                        secondaryColor = secondaryColor,
                                         outlineColor = outlineColor,
                                         backColor = backColor,
                                         styleName = styleName,
@@ -523,12 +866,19 @@ object SubtitleEngine {
                                         fontSizeAss = fontSizeAss,
                                         borderWidthAss = borderWidthAss,
                                         shadowDepthAss = shadowDepthAss,
+                                        scaleXPercent = scaleXPercent,
+                                        scaleYPercent = scaleYPercent,
                                         rotationZDeg = rotationZDeg,
                                         alphaFactor = alphaFactor.coerceIn(0f, 1f),
                                         marginL = eventMarginL,
                                         marginR = eventMarginR,
                                         marginV = eventMarginV,
-                                        layer = layer
+                                        layer = layer,
+                                        vectorDrawing = vectorDrawing,
+                                        fadeSpec = fadeSpec,
+                                        transforms = transforms,
+                                        clipRect = clipRect,
+                                        karaokeSyllables = karaokeSyllables
                                     )
                                 )
                             }
@@ -538,7 +888,6 @@ object SubtitleEngine {
             }
         }
 
-        // Fallback PlayRes inference if script omitted PlayResX/PlayResY
         val resolvedResX = when {
             playResX > 1f -> playResX
             maxCoordX > 1280f -> 1920f
@@ -562,6 +911,86 @@ object SubtitleEngine {
         )
     }
 
+    private fun parseFadeSpec(tags: String): AssFadeSpec? {
+        assFadeComplexRegex.find(tags)?.let { m ->
+            return AssFadeSpec(
+                isComplex = true,
+                a1 = (m.groupValues[1].toIntOrNull() ?: 255).coerceIn(0, 255),
+                a2 = (m.groupValues[2].toIntOrNull() ?: 0).coerceIn(0, 255),
+                a3 = (m.groupValues[3].toIntOrNull() ?: 255).coerceIn(0, 255),
+                t1 = m.groupValues[4].toLongOrNull() ?: 0L,
+                t2 = m.groupValues[5].toLongOrNull() ?: 0L,
+                t3 = m.groupValues[6].toLongOrNull() ?: 0L,
+                t4 = m.groupValues[7].toLongOrNull() ?: 0L
+            )
+        }
+        assFadRegex.find(tags)?.let { m ->
+            return AssFadeSpec(
+                isComplex = false,
+                fadeInMs = m.groupValues[1].toLongOrNull() ?: 0L,
+                fadeOutMs = m.groupValues[2].toLongOrNull() ?: 0L
+            )
+        }
+        return null
+    }
+
+    private fun parseTransformSpecs(tagContents: String): List<AssTransformSpec> {
+        val list = mutableListOf<AssTransformSpec>()
+        assTransformRegex.findAll(tagContents).forEach { m ->
+            val inside = m.groupValues[1].trim()
+            val parts = inside.split(",").map { it.trim() }
+            val (t1, t2, accel, modifierTags) = when (parts.size) {
+                1 -> Quad(0L, 0L, 1f, parts[0])
+                2 -> Quad(0L, 0L, parts[0].toFloatOrNull() ?: 1f, parts[1])
+                3 -> Quad(parts[0].toLongOrNull() ?: 0L, parts[1].toLongOrNull() ?: 0L, 1f, parts[2])
+                else -> Quad(
+                    parts[0].toLongOrNull() ?: 0L,
+                    parts[1].toLongOrNull() ?: 0L,
+                    parts[2].toFloatOrNull() ?: 1f,
+                    parts.drop(3).joinToString(",")
+                )
+            }
+            val targetScaleX = assScaleXRegex.find(modifierTags)?.groupValues?.getOrNull(1)?.toFloatOrNull()
+            val targetScaleY = assScaleYRegex.find(modifierTags)?.groupValues?.getOrNull(1)?.toFloatOrNull()
+            val targetRot = assRotationRegex.find(modifierTags)?.groupValues?.getOrNull(1)?.toFloatOrNull()
+            val targetAlpha = assAlphaRegex.find(modifierTags)?.groupValues?.getOrNull(1)
+                ?.toIntOrNull(16)?.let { 1f - (it / 255f) }
+            val targetColor = assPrimaryColorRegex.find(modifierTags)?.groupValues?.getOrNull(1)
+                ?.let { parseAssHexColor(it) }
+            val targetBorder = assBorderRegex.find(modifierTags)?.groupValues?.getOrNull(1)?.toFloatOrNull()
+
+            if (targetScaleX != null || targetScaleY != null || targetRot != null ||
+                targetAlpha != null || targetColor != null || targetBorder != null
+            ) {
+                list.add(
+                    AssTransformSpec(
+                        t1Ms = t1,
+                        t2Ms = t2,
+                        accel = accel,
+                        targetScaleX = targetScaleX,
+                        targetScaleY = targetScaleY,
+                        targetRotationZ = targetRot,
+                        targetAlphaFactor = targetAlpha,
+                        targetPrimaryColor = targetColor,
+                        targetBorderWidth = targetBorder
+                    )
+                )
+            }
+        }
+        return list
+    }
+
+    private data class Quad<A, B, C, D>(val a: A, val b: B, val c: C, val d: D)
+
+    private fun lerp(a: Float, b: Float, t: Float): Float = a + (b - a) * t
+
+    private fun lerpColor(a: Color, b: Color, t: Float): Color = Color(
+        red = lerp(a.red, b.red, t).coerceIn(0f, 1f),
+        green = lerp(a.green, b.green, t).coerceIn(0f, 1f),
+        blue = lerp(a.blue, b.blue, t).coerceIn(0f, 1f),
+        alpha = lerp(a.alpha, b.alpha, t).coerceIn(0f, 1f)
+    )
+
     private fun splitAssFields(payload: String, maxFields: Int): List<String> {
         if (maxFields <= 1) return listOf(payload)
         val result = ArrayList<String>(maxFields)
@@ -579,15 +1008,9 @@ object SubtitleEngine {
     }
 
     private fun mapLegacySsaAlignment(ssa: Int): Int = when (ssa) {
-        1 -> 1
-        2 -> 2
-        3 -> 3
-        5 -> 7
-        6 -> 8
-        7 -> 9
-        9 -> 4
-        10 -> 5
-        11 -> 6
+        1 -> 1; 2 -> 2; 3 -> 3
+        5 -> 7; 6 -> 8; 7 -> 9
+        9 -> 4; 10 -> 5; 11 -> 6
         else -> 2
     }
 
@@ -679,7 +1102,7 @@ object SubtitleEngine {
                     Color(red = r, green = g, blue = b, alpha = 255)
                 }
                 8 -> {
-                    val assAlpha = clean.substring(0, 2).toInt(16) // 00 = opaque, FF = transparent
+                    val assAlpha = clean.substring(0, 2).toInt(16)
                     val alpha = (255 - assAlpha).coerceIn(0, 255)
                     val b = clean.substring(2, 4).toInt(16)
                     val g = clean.substring(4, 6).toInt(16)
@@ -693,9 +1116,5 @@ object SubtitleEngine {
         }
     }
 
-    /**
-     * Helper to clamp a positioned subtitle cue's screen anchor slightly inside bounds
-     * only if the ASS script placed coordinates far outside the active viewport.
-     */
     fun clampFraction(v: Float): Float = min(1.05f, max(-0.05f, v))
 }

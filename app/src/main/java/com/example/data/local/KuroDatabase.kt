@@ -105,6 +105,59 @@ data class LibraryCategoryEntity(
     val createdAtMs: Long
 )
 
+@Entity(tableName = "s3_upload_checkpoints")
+data class S3UploadCheckpointEntity(
+    @PrimaryKey val checkpointId: String,
+    val profileId: String,
+    val bucketName: String,
+    val objectKey: String,
+    val uploadId: String,
+    val contentUri: String,
+    val fileName: String,
+    val mimeType: String,
+    val totalBytes: Long,
+    val partSizeBytes: Long,
+    val totalParts: Int,
+    val completedPartsEncoded: String, // "1:etag1;2:etag2"
+    val status: String, // "ACTIVE", "PAUSED", "COMPLETED", "FAILED"
+    val updatedAtMs: Long
+)
+
+@Entity(tableName = "cloud_updates_feed")
+data class CloudUpdateEntity(
+    @PrimaryKey val id: String,
+    val storageProfileId: String,
+    val providerBadge: String,
+    val objectKey: String,
+    val seriesTitle: String,
+    val displayName: String,
+    val episodeNumber: Int,
+    val resolution: String,
+    val coverUrl: String,
+    val sizeBytes: Long,
+    val discoveredAtMs: Long,
+    val importedToLibrary: Boolean = false
+)
+
+@Entity(tableName = "cached_chapters")
+data class CachedChapterEntity(
+    @PrimaryKey val mediaKey: String,
+    val chaptersEncoded: String, // serialized entries: startMs|endMs|type|source|title per line
+    val updatedAtMs: Long
+)
+
+@Entity(tableName = "danmaku_comments")
+data class DanmakuCommentEntity(
+    @PrimaryKey val id: String,
+    val mediaKey: String,
+    val senderName: String,
+    val text: String,
+    val timeMs: Long,
+    val colorArgb: Long,
+    val mode: String,
+    val createdAtMs: Long
+)
+
 @Dao
 interface VaultDao {
     @Query("SELECT * FROM cached_vault_media ORDER BY cachedAtMs DESC")
@@ -222,6 +275,63 @@ interface CategoryDao {
     suspend fun deleteByName(name: String)
 }
 
+@Dao
+interface S3UploadCheckpointDao {
+    @Query("SELECT * FROM s3_upload_checkpoints WHERE checkpointId = :id LIMIT 1")
+    suspend fun getById(id: String): S3UploadCheckpointEntity?
+
+    @Query("SELECT * FROM s3_upload_checkpoints ORDER BY updatedAtMs DESC")
+    fun observeAll(): Flow<List<S3UploadCheckpointEntity>>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsert(entity: S3UploadCheckpointEntity)
+
+    @Query("DELETE FROM s3_upload_checkpoints WHERE checkpointId = :id")
+    suspend fun deleteById(id: String)
+}
+
+@Dao
+interface CloudUpdatesDao {
+    @Query("SELECT * FROM cloud_updates_feed ORDER BY discoveredAtMs DESC LIMIT 200")
+    fun observeRecent(): Flow<List<CloudUpdateEntity>>
+
+    @Query("SELECT * FROM cloud_updates_feed WHERE id = :id LIMIT 1")
+    suspend fun getById(id: String): CloudUpdateEntity?
+
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    suspend fun insertNew(items: List<CloudUpdateEntity>)
+
+    @Query("UPDATE cloud_updates_feed SET importedToLibrary = 1 WHERE id = :id")
+    suspend fun markImported(id: String)
+
+    @Query("DELETE FROM cloud_updates_feed WHERE id = :id")
+    suspend fun deleteById(id: String)
+
+    @Query("DELETE FROM cloud_updates_feed")
+    suspend fun clearAll()
+}
+
+@Dao
+interface CachedChaptersDao {
+    @Query("SELECT * FROM cached_chapters WHERE mediaKey = :mediaKey LIMIT 1")
+    suspend fun getForMedia(mediaKey: String): CachedChapterEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsert(entity: CachedChapterEntity)
+}
+
+@Dao
+interface DanmakuDao {
+    @Query("SELECT * FROM danmaku_comments WHERE mediaKey = :mediaKey ORDER BY timeMs ASC")
+    fun observeForMedia(mediaKey: String): Flow<List<DanmakuCommentEntity>>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsert(entity: DanmakuCommentEntity)
+
+    @Query("DELETE FROM danmaku_comments WHERE id = :id")
+    suspend fun deleteById(id: String)
+}
+
 @Database(
     entities = [
         CachedMediaEntity::class,
@@ -230,9 +340,13 @@ interface CategoryDao {
         R2UploadCheckpointEntity::class,
         StorageProfileEntity::class,
         MediaBookmarkEntity::class,
-        LibraryCategoryEntity::class
+        LibraryCategoryEntity::class,
+        S3UploadCheckpointEntity::class,
+        CloudUpdateEntity::class,
+        CachedChapterEntity::class,
+        DanmakuCommentEntity::class
     ],
-    version = 3,
+    version = 4,
     exportSchema = false
 )
 abstract class KuroDatabase : RoomDatabase() {
@@ -242,6 +356,10 @@ abstract class KuroDatabase : RoomDatabase() {
     abstract fun storageProfileDao(): StorageProfileDao
     abstract fun bookmarkDao(): BookmarkDao
     abstract fun categoryDao(): CategoryDao
+    abstract fun s3UploadCheckpointDao(): S3UploadCheckpointDao
+    abstract fun cloudUpdatesDao(): CloudUpdatesDao
+    abstract fun cachedChaptersDao(): CachedChaptersDao
+    abstract fun danmakuDao(): DanmakuDao
 
     companion object {
         @Volatile
@@ -328,6 +446,76 @@ abstract class KuroDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_3_4 = object : Migration(3, 4) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `s3_upload_checkpoints` (
+                        `checkpointId` TEXT NOT NULL,
+                        `profileId` TEXT NOT NULL,
+                        `bucketName` TEXT NOT NULL,
+                        `objectKey` TEXT NOT NULL,
+                        `uploadId` TEXT NOT NULL,
+                        `contentUri` TEXT NOT NULL,
+                        `fileName` TEXT NOT NULL,
+                        `mimeType` TEXT NOT NULL,
+                        `totalBytes` INTEGER NOT NULL,
+                        `partSizeBytes` INTEGER NOT NULL,
+                        `totalParts` INTEGER NOT NULL,
+                        `completedPartsEncoded` TEXT NOT NULL,
+                        `status` TEXT NOT NULL,
+                        `updatedAtMs` INTEGER NOT NULL,
+                        PRIMARY KEY(`checkpointId`)
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `cloud_updates_feed` (
+                        `id` TEXT NOT NULL,
+                        `storageProfileId` TEXT NOT NULL,
+                        `providerBadge` TEXT NOT NULL,
+                        `objectKey` TEXT NOT NULL,
+                        `seriesTitle` TEXT NOT NULL,
+                        `displayName` TEXT NOT NULL,
+                        `episodeNumber` INTEGER NOT NULL,
+                        `resolution` TEXT NOT NULL,
+                        `coverUrl` TEXT NOT NULL,
+                        `sizeBytes` INTEGER NOT NULL,
+                        `discoveredAtMs` INTEGER NOT NULL,
+                        `importedToLibrary` INTEGER NOT NULL,
+                        PRIMARY KEY(`id`)
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `cached_chapters` (
+                        `mediaKey` TEXT NOT NULL,
+                        `chaptersEncoded` TEXT NOT NULL,
+                        `updatedAtMs` INTEGER NOT NULL,
+                        PRIMARY KEY(`mediaKey`)
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `danmaku_comments` (
+                        `id` TEXT NOT NULL,
+                        `mediaKey` TEXT NOT NULL,
+                        `senderName` TEXT NOT NULL,
+                        `text` TEXT NOT NULL,
+                        `timeMs` INTEGER NOT NULL,
+                        `colorArgb` INTEGER NOT NULL,
+                        `mode` TEXT NOT NULL,
+                        `createdAtMs` INTEGER NOT NULL,
+                        PRIMARY KEY(`id`)
+                    )
+                    """.trimIndent()
+                )
+            }
+        }
+
         fun getInstance(context: Context): KuroDatabase {
             return INSTANCE ?: synchronized(this) {
                 INSTANCE ?: Room.databaseBuilder(
@@ -335,11 +523,12 @@ abstract class KuroDatabase : RoomDatabase() {
                     KuroDatabase::class.java,
                     "kuro_offline_vault.db"
                 )
-                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
-                    .fallbackToDestructiveMigration()
+                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4)
+                    .fallbackToDestructiveMigration(dropAllTables = false)
                     .build()
                     .also { INSTANCE = it }
             }
         }
     }
 }
+

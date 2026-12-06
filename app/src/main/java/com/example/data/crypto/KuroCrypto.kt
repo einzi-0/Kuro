@@ -179,6 +179,186 @@ object KuroCrypto {
         return CipherInputStream(sourceInput, cipher)
     }
 
+    // ==================== KRV2 SEEKABLE CHUNKED AES-256-GCM VAULT ====================
+
+    const val KRV2_MAGIC = "KRV2"
+    const val KRV2_VERSION = 2
+    const val KRV2_HEADER_BYTES = 32
+    const val KRV2_GCM_TAG_BYTES = 16
+    const val KRV2_DEFAULT_CHUNK_SIZE = 256 * 1024 // 256 KiB
+
+    data class Krv2Header(
+        val version: Int,
+        val chunkSize: Int,
+        val baseNonce: ByteArray,
+        val plaintextLength: Long
+    ) {
+        val encryptedChunkStride: Long get() = chunkSize.toLong() + KRV2_GCM_TAG_BYTES.toLong()
+        val totalChunks: Long
+            get() = if (plaintextLength <= 0L) 0L else (plaintextLength + chunkSize - 1L) / chunkSize
+    }
+
+    fun getVaultMasterKeyForChunked(): SecretKey = getOrCreateVaultMasterKey()
+
+    fun buildKrv2Header(chunkSize: Int, baseNonce: ByteArray, plaintextLength: Long): ByteArray {
+        require(baseNonce.size == GCM_IV_BYTES) { "Base nonce must be 12 bytes" }
+        val buf = java.nio.ByteBuffer.allocate(KRV2_HEADER_BYTES).order(java.nio.ByteOrder.BIG_ENDIAN)
+        buf.put(KRV2_MAGIC.toByteArray(Charsets.US_ASCII)) // 0..3
+        buf.putInt(KRV2_VERSION)                            // 4..7
+        buf.putInt(chunkSize)                               // 8..11
+        buf.put(baseNonce)                                  // 12..23
+        buf.putLong(plaintextLength)                        // 24..31
+        return buf.array()
+    }
+
+    fun parseKrv2Header(bytes: ByteArray): Krv2Header? {
+        if (bytes.size < KRV2_HEADER_BYTES) return null
+        val magic = String(bytes, 0, 4, Charsets.US_ASCII)
+        if (magic != KRV2_MAGIC) return null
+        val buf = java.nio.ByteBuffer.wrap(bytes, 4, KRV2_HEADER_BYTES - 4).order(java.nio.ByteOrder.BIG_ENDIAN)
+        val version = buf.int
+        val chunkSize = buf.int
+        if (version != KRV2_VERSION || chunkSize < 4096 || chunkSize > 4 * 1024 * 1024) return null
+        val baseNonce = ByteArray(GCM_IV_BYTES)
+        buf.get(baseNonce)
+        val plaintextLen = buf.long
+        if (plaintextLen < 0L) return null
+        return Krv2Header(version, chunkSize, baseNonce, plaintextLen)
+    }
+
+    fun deriveChunkNonce(baseNonce: ByteArray, chunkIndex: Long): ByteArray {
+        val nonce = baseNonce.copyOf()
+        for (i in 0 until 8) {
+            val shift = (7 - i) * 8
+            val idxByte = ((chunkIndex ushr shift) and 0xFF).toInt()
+            nonce[4 + i] = (nonce[4 + i].toInt() xor idxByte).toByte()
+        }
+        return nonce
+    }
+
+    private fun buildChunkAad(chunkIndex: Long, chunkSize: Int): ByteArray {
+        return java.nio.ByteBuffer.allocate(16).order(java.nio.ByteOrder.BIG_ENDIAN)
+            .put(KRV2_MAGIC.toByteArray(Charsets.US_ASCII))
+            .putInt(chunkSize)
+            .putLong(chunkIndex)
+            .array()
+    }
+
+    fun encryptKrv2Chunk(
+        plainChunk: ByteArray,
+        offset: Int,
+        length: Int,
+        chunkIndex: Long,
+        baseNonce: ByteArray,
+        chunkSize: Int,
+        key: SecretKey
+    ): ByteArray {
+        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+        val nonce = deriveChunkNonce(baseNonce, chunkIndex)
+        cipher.init(Cipher.ENCRYPT_MODE, key, GCMParameterSpec(GCM_TAG_BITS, nonce))
+        cipher.updateAAD(buildChunkAad(chunkIndex, chunkSize))
+        return cipher.doFinal(plainChunk, offset, length)
+    }
+
+    fun decryptKrv2Chunk(
+        encryptedChunk: ByteArray,
+        chunkIndex: Long,
+        baseNonce: ByteArray,
+        chunkSize: Int,
+        key: SecretKey
+    ): ByteArray {
+        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+        val nonce = deriveChunkNonce(baseNonce, chunkIndex)
+        cipher.init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(GCM_TAG_BITS, nonce))
+        cipher.updateAAD(buildChunkAad(chunkIndex, chunkSize))
+        return cipher.doFinal(encryptedChunk)
+    }
+
+    /**
+     * Encrypts an arbitrary [InputStream] into a KRV2 seekable chunked file on disk.
+     * Returns the parsed [Krv2Header] (including final plaintext byte count) and baseNonce Base64.
+     */
+    fun encryptStreamToKrv2File(
+        input: InputStream,
+        destFile: java.io.File,
+        chunkSize: Int = KRV2_DEFAULT_CHUNK_SIZE,
+        key: SecretKey = getOrCreateVaultMasterKey(),
+        onProgress: (writtenPlainBytes: Long) -> Unit = {}
+    ): Pair<Krv2Header, String> {
+        val baseNonce = ByteArray(GCM_IV_BYTES).also { secureRandom.nextBytes(it) }
+        var totalPlainBytes = 0L
+        var chunkIndex = 0L
+        java.io.RandomAccessFile(destFile, "rw").use { raf ->
+            raf.setLength(0L)
+            // Placeholder header, finalized once totalPlainBytes is known
+            raf.write(buildKrv2Header(chunkSize, baseNonce, 0L))
+            val buffer = ByteArray(chunkSize)
+            while (true) {
+                var filled = 0
+                while (filled < chunkSize) {
+                    val r = input.read(buffer, filled, chunkSize - filled)
+                    if (r == -1) break
+                    filled += r
+                }
+                if (filled == 0) break
+                val encChunk = encryptKrv2Chunk(buffer, 0, filled, chunkIndex, baseNonce, chunkSize, key)
+                raf.write(encChunk)
+                totalPlainBytes += filled
+                chunkIndex++
+                onProgress(totalPlainBytes)
+                if (filled < chunkSize) break
+            }
+            raf.seek(0L)
+            raf.write(buildKrv2Header(chunkSize, baseNonce, totalPlainBytes))
+        }
+        val header = Krv2Header(KRV2_VERSION, chunkSize, baseNonce, totalPlainBytes)
+        return header to encodeBase64(baseNonce)
+    }
+
+    /**
+     * Reads [length] decrypted bytes from a KRV2 file starting at plaintext offset [position] in O(1) seek time.
+     * Decrypts only the overlapping 256 KiB chunk(s) without ever loading the full file into memory.
+     */
+    fun readKrv2Range(
+        file: java.io.File,
+        position: Long,
+        length: Int,
+        key: SecretKey = getOrCreateVaultMasterKey()
+    ): ByteArray {
+        java.io.RandomAccessFile(file, "r").use { raf ->
+            val headerBytes = ByteArray(KRV2_HEADER_BYTES)
+            raf.readFully(headerBytes)
+            val header = parseKrv2Header(headerBytes)
+                ?: throw java.io.IOException("Invalid KRV2 vault header")
+            if (position < 0L || position >= header.plaintextLength || length <= 0) {
+                return ByteArray(0)
+            }
+            val actualLen = minOf(length.toLong(), header.plaintextLength - position).toInt()
+            val out = ByteArray(actualLen)
+            var outOffset = 0
+            var curPos = position
+            while (outOffset < actualLen) {
+                val chunkIdx = curPos / header.chunkSize
+                val offsetInChunk = (curPos % header.chunkSize).toInt()
+                val expectedPlainChunkLen = minOf(
+                    header.chunkSize.toLong(),
+                    header.plaintextLength - chunkIdx * header.chunkSize
+                ).toInt()
+                val encLen = expectedPlainChunkLen + KRV2_GCM_TAG_BYTES
+                val fileOffset = KRV2_HEADER_BYTES.toLong() + chunkIdx * header.encryptedChunkStride
+                raf.seek(fileOffset)
+                val encBytes = ByteArray(encLen)
+                raf.readFully(encBytes)
+                val plainChunk = decryptKrv2Chunk(encBytes, chunkIdx, header.baseNonce, header.chunkSize, key)
+                val copyLen = minOf(actualLen - outOffset, plainChunk.size - offsetInChunk)
+                System.arraycopy(plainChunk, offsetInChunk, out, outOffset, copyLen)
+                outOffset += copyLen
+                curPos += copyLen
+            }
+            return out
+        }
+    }
+
     private fun encodeBase64(bytes: ByteArray): String = try {
         Base64.encodeToString(bytes, Base64.NO_WRAP)
     } catch (_: Throwable) {
@@ -191,3 +371,4 @@ object KuroCrypto {
         java.util.Base64.getDecoder().decode(text.trim())
     }
 }
+

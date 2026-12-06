@@ -50,17 +50,20 @@ object WatchPartySyncEngine {
     const val MIN_WRITE_DEBOUNCE_MS: Long = 450L
 
     /**
-     * Computes the latency-compensated authoritative playback timestamp at [nowMs].
+     * Computes the latency-compensated authoritative playback timestamp at [nowMs],
+     * factoring in [clockOffsetMs] (`serverTime - localTime`) from [NtpClockCalibrator].
      */
     fun computeExpectedPositionMs(
         authoritative: AuthoritativePlaybackState,
         nowMs: Long,
-        localDurationMs: Long = 0L
+        localDurationMs: Long = 0L,
+        clockOffsetMs: Long = 0L
     ): Long {
         val basePos = authoritative.positionMs.coerceAtLeast(0L)
         val speed = authoritative.playbackSpeed.coerceIn(0.25, 2.5)
+        val calibratedNowMs = nowMs + clockOffsetMs
         val expected = if (authoritative.playing && authoritative.serverUpdatedAtMs > 0L) {
-            val elapsedMs = (nowMs - authoritative.serverUpdatedAtMs)
+            val elapsedMs = (calibratedNowMs - authoritative.serverUpdatedAtMs)
                 .coerceIn(0L, MAX_LATENCY_COMPENSATION_MS)
             basePos + (elapsedMs * speed).toLong()
         } else {
@@ -83,10 +86,11 @@ object WatchPartySyncEngine {
         localIsPlaying: Boolean,
         localDurationMs: Long,
         nowMs: Long,
-        forceHardSync: Boolean = false
+        forceHardSync: Boolean = false,
+        clockOffsetMs: Long = 0L
     ): SyncCorrectionPlan {
         val nominalSpeed = authoritative.playbackSpeed.toFloat().coerceIn(0.5f, 2.0f)
-        val expectedPos = computeExpectedPositionMs(authoritative, nowMs, localDurationMs)
+        val expectedPos = computeExpectedPositionMs(authoritative, nowMs, localDurationMs, clockOffsetMs)
         val driftMs = expectedPos - localPositionMs
         val absDrift = abs(driftMs)
 

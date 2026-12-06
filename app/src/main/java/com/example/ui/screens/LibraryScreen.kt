@@ -2,6 +2,15 @@ package com.example.ui.screens
 
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -22,17 +31,22 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ViewList
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Cast
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.CloudDownload
+import androidx.compose.material.icons.rounded.CloudSync
 import androidx.compose.material.icons.rounded.CreateNewFolder
 import androidx.compose.material.icons.rounded.FilterList
 import androidx.compose.material.icons.rounded.FolderOpen
@@ -40,7 +54,6 @@ import androidx.compose.material.icons.rounded.GridView
 import androidx.compose.material.icons.rounded.Movie
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Search
-import androidx.compose.material.icons.rounded.ViewList
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -56,6 +69,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -75,6 +89,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil.compose.AsyncImage
 import com.example.data.library.LibrarySeriesOrganizer
+import com.example.data.model.CloudUpdateItem
 import com.example.data.model.LibraryFilterOption
 import com.example.data.model.LibraryItem
 import com.example.data.model.LibrarySortOption
@@ -83,8 +98,12 @@ import com.example.data.model.MediaKind
 import com.example.data.model.MediaSourceType
 import com.example.data.model.SeriesGroup
 import com.example.ui.components.GlassCard
+import com.example.ui.components.GlassTagPill
 import com.example.ui.components.formatTimeCompact
+import com.example.ui.components.kuroBounceClick
 import com.example.viewmodel.KuroViewModel
+
+private const val TAB_UPDATES = "Updates"
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
@@ -92,11 +111,14 @@ fun LibraryScreen(
     viewModel: KuroViewModel,
     onOpenSeriesDetail: (String) -> Unit,
     onOpenPlayer: () -> Unit,
-    onOpenCastSheet: () -> Unit
+    onOpenCastSheet: () -> Unit,
+    miniPlayerVisible: Boolean = false
 ) {
     val allItems by viewModel.libraryItems.collectAsStateWithLifecycle()
     val categories by viewModel.categories.collectAsStateWithLifecycle()
     val prefs by viewModel.prefs.collectAsStateWithLifecycle()
+    val cloudUpdates by viewModel.cloudUpdates.collectAsStateWithLifecycle()
+    val isScanningUpdates by viewModel.isScanningCloudUpdates.collectAsStateWithLifecycle()
 
     var selectedCategory by remember { mutableStateOf("All") }
     var searchOpen by remember { mutableStateOf(false) }
@@ -108,10 +130,8 @@ fun LibraryScreen(
 
     val localFilePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) {
-            viewModel.addLocalFileToLibrary(
-                uri = uri,
-                category = if (selectedCategory == "All") "Watching" else selectedCategory
-            )
+            val targetCategory = if (selectedCategory == "All" || selectedCategory == TAB_UPDATES) "Watching" else selectedCategory
+            viewModel.addLocalFileToLibrary(uri = uri, category = targetCategory)
         }
     }
 
@@ -119,9 +139,10 @@ fun LibraryScreen(
         LibrarySeriesOrganizer.categoryCounts(allItems, categories)
     }
     val seriesList = remember(allItems, selectedCategory, searchQuery, activeFilter, prefs.librarySortOption) {
+        val catForFilter = if (selectedCategory == TAB_UPDATES) "All" else selectedCategory
         LibrarySeriesOrganizer.groupIntoSeries(
             items = allItems,
-            selectedCategory = selectedCategory,
+            selectedCategory = catForFilter,
             searchQuery = searchQuery,
             filter = activeFilter,
             sort = prefs.librarySortOption
@@ -130,12 +151,29 @@ fun LibraryScreen(
     val continueWatching = remember(allItems) {
         LibrarySeriesOrganizer.continueWatchingItems(allItems)
     }
+    val pendingUpdatesCount = remember(cloudUpdates) {
+        cloudUpdates.count { !it.importedToLibrary }
+    }
 
     val gridColumns = when (prefs.libraryViewMode) {
         LibraryViewMode.GRID_2 -> 2
         LibraryViewMode.GRID_3 -> 3
         LibraryViewMode.LIST -> 1
     }
+
+    val fabBottomPadding by animateDpAsState(
+        targetValue = if (miniPlayerVisible) 174.dp else 104.dp,
+        animationSpec = spring(
+            dampingRatio = Spring.DampingRatioNoBouncy,
+            stiffness = Spring.StiffnessMediumLow
+        ),
+        label = "library_fab_bottom"
+    )
+    val listBottomPadding by animateDpAsState(
+        targetValue = if (miniPlayerVisible) 224.dp else 144.dp,
+        animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
+        label = "library_list_bottom"
+    )
 
     Box(
         modifier = Modifier
@@ -181,7 +219,7 @@ fun LibraryScreen(
                             color = MaterialTheme.colorScheme.primaryContainer
                         ) {
                             Text(
-                                text = "${seriesList.size}",
+                                text = if (selectedCategory == TAB_UPDATES) "$pendingUpdatesCount" else "${seriesList.size}",
                                 style = MaterialTheme.typography.labelMedium,
                                 color = MaterialTheme.colorScheme.onPrimaryContainer,
                                 fontWeight = FontWeight.Bold,
@@ -212,7 +250,11 @@ fun LibraryScreen(
                             modifier = Modifier.testTag("library_view_toggle_button")
                         ) {
                             Icon(
-                                imageVector = if (prefs.libraryViewMode == LibraryViewMode.LIST) Icons.Rounded.ViewList else Icons.Rounded.GridView,
+                                imageVector = if (prefs.libraryViewMode == LibraryViewMode.LIST) {
+                                    Icons.AutoMirrored.Rounded.ViewList
+                                } else {
+                                    Icons.Rounded.GridView
+                                },
                                 contentDescription = "Switch grid layout"
                             )
                         }
@@ -223,7 +265,8 @@ fun LibraryScreen(
                 }
             }
 
-            // Category Tabs with Count Badges (Aniyomi-inspired)
+            // Category Tabs + Cloud Auto-Indexer Updates Feed Pill
+            val allTabs = remember(categories) { listOf("All", TAB_UPDATES) + categories }
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -232,15 +275,14 @@ fun LibraryScreen(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                val allTabs = listOf("All") + categories
                 allTabs.forEach { cat ->
-                    val count = categoryCounts[cat] ?: 0
+                    val count = if (cat == TAB_UPDATES) pendingUpdatesCount else (categoryCounts[cat] ?: 0)
                     val selected = selectedCategory.equals(cat, ignoreCase = true)
                     Surface(
                         shape = RoundedCornerShape(50),
                         color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
                         modifier = Modifier
-                            .clickable { selectedCategory = cat }
+                            .kuroBounceClick(pressedScale = 0.94f) { selectedCategory = cat }
                             .testTag("category_tab_${cat.lowercase().replace(" ", "_")}")
                     ) {
                         Row(
@@ -248,6 +290,14 @@ fun LibraryScreen(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
+                            if (cat == TAB_UPDATES) {
+                                Icon(
+                                    Icons.Rounded.CloudSync,
+                                    contentDescription = null,
+                                    tint = if (selected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(15.dp)
+                                )
+                            }
                             Text(
                                 text = cat,
                                 style = MaterialTheme.typography.labelLarge,
@@ -270,124 +320,161 @@ fun LibraryScreen(
                 }
             }
 
-            // Series Poster Grid + Continue Watching Rail
-            LazyVerticalGrid(
-                columns = GridCells.Fixed(gridColumns),
-                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 10.dp, bottom = 140.dp),
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp),
+            // Pull-to-refresh wraps both Updates Feed and Series Library Grid
+            PullToRefreshBox(
+                isRefreshing = isScanningUpdates,
+                onRefresh = { viewModel.scanCloudBucketsNow() },
                 modifier = Modifier.fillMaxSize()
             ) {
-                // Continue Watching Horizontal Rail
-                if (continueWatching.isNotEmpty() && selectedCategory == "All" && searchQuery.isBlank()) {
-                    item(span = { GridItemSpan(gridColumns) }, key = "continue_watching_rail") {
-                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Text(
-                                "Continue Watching",
-                                style = MaterialTheme.typography.titleSmall,
-                                color = MaterialTheme.colorScheme.primary,
-                                fontWeight = FontWeight.Bold
-                            )
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .horizontalScroll(rememberScrollState()),
-                                horizontalArrangement = Arrangement.spacedBy(10.dp)
-                            ) {
-                                continueWatching.forEach { item ->
-                                    ContinueWatchingCard(
-                                        item = item,
-                                        onClick = {
-                                            viewModel.playLibraryItem(item)
-                                            onOpenPlayer()
-                                        }
-                                    )
-                                }
-                            }
-                        }
-                    }
-                }
-
-                // Empty State
-                if (seriesList.isEmpty()) {
-                    item(span = { GridItemSpan(gridColumns) }, key = "empty_library") {
-                        GlassCard(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(top = 24.dp),
-                            contentPadding = PaddingValues(22.dp)
+                AnimatedContent(
+                    targetState = selectedCategory == TAB_UPDATES,
+                    transitionSpec = {
+                        val dir = if (targetState) 1 else -1
+                        (fadeIn(spring(stiffness = Spring.StiffnessMediumLow)) +
+                            slideInHorizontally(spring(stiffness = Spring.StiffnessMediumLow)) { dir * it / 8 }) togetherWith
+                            (fadeOut(spring(stiffness = Spring.StiffnessMedium)) +
+                                slideOutHorizontally(spring(stiffness = Spring.StiffnessMedium)) { -dir * it / 8 })
+                    },
+                    label = "library_updates_switch",
+                    modifier = Modifier.fillMaxSize()
+                ) { isUpdatesTab ->
+                    if (isUpdatesTab) {
+                        CloudUpdatesFeedList(
+                            updates = cloudUpdates,
+                            isScanning = isScanningUpdates,
+                            bottomPadding = listBottomPadding,
+                            onScanNow = { viewModel.scanCloudBucketsNow() },
+                            onImportAndPlay = { item ->
+                                viewModel.importCloudUpdateToLibrary(item, autoPlay = true)
+                                onOpenPlayer()
+                            },
+                            onImportOnly = { item ->
+                                viewModel.importCloudUpdateToLibrary(item, autoPlay = false)
+                            },
+                            onDismissUpdate = { id -> viewModel.dismissCloudUpdate(id) }
+                        )
+                    } else {
+                        // Series Poster Grid + Continue Watching Rail
+                        LazyVerticalGrid(
+                            columns = GridCells.Fixed(gridColumns),
+                            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 10.dp, bottom = listBottomPadding),
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(12.dp),
+                            modifier = Modifier.fillMaxSize()
                         ) {
-                            Column(
-                                horizontalAlignment = Alignment.CenterHorizontally,
-                                verticalArrangement = Arrangement.spacedBy(10.dp),
-                                modifier = Modifier.fillMaxWidth()
-                            ) {
-                                Icon(
-                                    Icons.Rounded.Movie,
-                                    contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.primary,
-                                    modifier = Modifier.size(44.dp)
-                                )
-                                Text(
-                                    "Your Library is Ready",
-                                    style = MaterialTheme.typography.titleLarge,
-                                    fontWeight = FontWeight.Bold
-                                )
-                                Text(
-                                    "Import videos from Cloudflare R2, AWS S3, DigitalOcean Spaces, Backblaze B2, MinIO, direct URLs, or local files. Kuro auto-groups episodes into series cards with AniList posters!",
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                                    Button(onClick = { showAddMediaDialog = true }) {
-                                        Icon(Icons.Rounded.Add, null, modifier = Modifier.size(18.dp))
-                                        Spacer(Modifier.width(6.dp))
-                                        Text("Add URL")
-                                    }
-                                    OutlinedButton(onClick = { localFilePicker.launch(arrayOf("video/*", "audio/*")) }) {
-                                        Icon(Icons.Rounded.FolderOpen, null, modifier = Modifier.size(18.dp))
-                                        Spacer(Modifier.width(6.dp))
-                                        Text("Local File")
+                            // Continue Watching Horizontal Rail
+                            if (continueWatching.isNotEmpty() && selectedCategory == "All" && searchQuery.isBlank()) {
+                                item(span = { GridItemSpan(gridColumns) }, key = "continue_watching_rail") {
+                                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        Text(
+                                            "Continue Watching",
+                                            style = MaterialTheme.typography.titleSmall,
+                                            color = MaterialTheme.colorScheme.primary,
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .horizontalScroll(rememberScrollState()),
+                                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                        ) {
+                                            continueWatching.forEach { item ->
+                                                ContinueWatchingCard(
+                                                    item = item,
+                                                    onClick = {
+                                                        viewModel.playLibraryItem(item)
+                                                        onOpenPlayer()
+                                                    }
+                                                )
+                                            }
+                                        }
                                     }
                                 }
                             }
-                        }
-                    }
-                } else {
-                    items(seriesList, key = { it.seriesKey }) { series ->
-                        if (prefs.libraryViewMode == LibraryViewMode.LIST) {
-                            SeriesListRowCard(
-                                series = series,
-                                onOpenDetail = { onOpenSeriesDetail(series.seriesKey) },
-                                onQuickPlay = {
-                                    viewModel.playLibraryItem(series.resumeEpisode)
-                                    onOpenPlayer()
+
+                            // Empty State
+                            if (seriesList.isEmpty()) {
+                                item(span = { GridItemSpan(gridColumns) }, key = "empty_library") {
+                                    GlassCard(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(top = 24.dp),
+                                        contentPadding = PaddingValues(22.dp)
+                                    ) {
+                                        Column(
+                                            horizontalAlignment = Alignment.CenterHorizontally,
+                                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                                            modifier = Modifier.fillMaxWidth()
+                                        ) {
+                                            Icon(
+                                                Icons.Rounded.Movie,
+                                                contentDescription = null,
+                                                tint = MaterialTheme.colorScheme.primary,
+                                                modifier = Modifier.size(44.dp)
+                                            )
+                                            Text(
+                                                "Your Library is Ready",
+                                                style = MaterialTheme.typography.titleLarge,
+                                                fontWeight = FontWeight.Bold
+                                            )
+                                            Text(
+                                                "Import videos from Cloudflare R2, AWS S3, DigitalOcean Spaces, Backblaze B2, MinIO, direct URLs, or local files. Pull down anytime to scan cloud buckets.",
+                                                style = MaterialTheme.typography.bodyMedium,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                                Button(onClick = { showAddMediaDialog = true }) {
+                                                    Icon(Icons.Rounded.Add, null, modifier = Modifier.size(18.dp))
+                                                    Spacer(Modifier.width(6.dp))
+                                                    Text("Add URL")
+                                                }
+                                                OutlinedButton(onClick = { localFilePicker.launch(arrayOf("video/*", "audio/*")) }) {
+                                                    Icon(Icons.Rounded.FolderOpen, null, modifier = Modifier.size(18.dp))
+                                                    Spacer(Modifier.width(6.dp))
+                                                    Text("Local File")
+                                                }
+                                            }
+                                        }
+                                    }
                                 }
-                            )
-                        } else {
-                            SeriesPosterCard(
-                                series = series,
-                                compact = prefs.libraryViewMode == LibraryViewMode.GRID_3,
-                                onOpenDetail = { onOpenSeriesDetail(series.seriesKey) },
-                                onQuickPlay = {
-                                    viewModel.playLibraryItem(series.resumeEpisode)
-                                    onOpenPlayer()
+                            } else {
+                                items(seriesList, key = { it.seriesKey }) { series ->
+                                    if (prefs.libraryViewMode == LibraryViewMode.LIST) {
+                                        SeriesListRowCard(
+                                            series = series,
+                                            onOpenDetail = { onOpenSeriesDetail(series.seriesKey) },
+                                            onQuickPlay = {
+                                                viewModel.playLibraryItem(series.resumeEpisode)
+                                                onOpenPlayer()
+                                            }
+                                        )
+                                    } else {
+                                        SeriesPosterCard(
+                                            series = series,
+                                            compact = prefs.libraryViewMode == LibraryViewMode.GRID_3,
+                                            onOpenDetail = { onOpenSeriesDetail(series.seriesKey) },
+                                            onQuickPlay = {
+                                                viewModel.playLibraryItem(series.resumeEpisode)
+                                                onOpenPlayer()
+                                            }
+                                        )
+                                    }
                                 }
-                            )
+                            }
                         }
                     }
                 }
             }
         }
 
-        // Add Media FAB
+        // Add Media FAB — dynamically clears the swipe-dismissible Mini-Player Pill with spring motion
         FloatingActionButton(
             onClick = { showAddMediaDialog = true },
             containerColor = MaterialTheme.colorScheme.primary,
             contentColor = MaterialTheme.colorScheme.onPrimary,
             modifier = Modifier
                 .align(Alignment.BottomEnd)
-                .padding(end = 18.dp, bottom = 104.dp)
+                .padding(end = 18.dp, bottom = fabBottomPadding)
                 .testTag("add_media_fab")
         ) {
             Icon(Icons.Rounded.Add, contentDescription = "Add media")
@@ -436,7 +523,7 @@ fun LibraryScreen(
     if (showAddMediaDialog) {
         AddMediaDialog(
             categories = categories,
-            defaultCategory = if (selectedCategory == "All") "Watching" else selectedCategory,
+            defaultCategory = if (selectedCategory == "All" || selectedCategory == TAB_UPDATES) "Watching" else selectedCategory,
             onPickLocalFile = {
                 showAddMediaDialog = false
                 localFilePicker.launch(arrayOf("video/*", "audio/*"))
@@ -480,6 +567,139 @@ fun LibraryScreen(
 }
 
 @Composable
+private fun CloudUpdatesFeedList(
+    updates: List<CloudUpdateItem>,
+    isScanning: Boolean,
+    bottomPadding: androidx.compose.ui.unit.Dp,
+    onScanNow: () -> Unit,
+    onImportAndPlay: (CloudUpdateItem) -> Unit,
+    onImportOnly: (CloudUpdateItem) -> Unit,
+    onDismissUpdate: (String) -> Unit
+) {
+    LazyColumn(
+        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 10.dp, bottom = bottomPadding),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+        modifier = Modifier.fillMaxSize().testTag("cloud_updates_feed_list")
+    ) {
+        item(key = "updates_header_card") {
+            GlassCard(modifier = Modifier.fillMaxWidth(), contentPadding = PaddingValues(16.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Column(modifier = Modifier.weight(1f).padding(end = 10.dp)) {
+                        Text(
+                            "Cloud Bucket Auto-Indexer",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Text(
+                            "Recursively discovers new anime & media uploads across your R2, S3, Spaces, B2 & MinIO buckets.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    Button(
+                        enabled = !isScanning,
+                        onClick = onScanNow,
+                        modifier = Modifier.testTag("scan_cloud_buckets_button")
+                    ) {
+                        Icon(Icons.Rounded.CloudSync, null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text(if (isScanning) "Scanning…" else "Scan")
+                    }
+                }
+            }
+        }
+
+        if (updates.isEmpty()) {
+            item(key = "updates_empty") {
+                GlassCard(modifier = Modifier.fillMaxWidth(), contentPadding = PaddingValues(20.dp)) {
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Icon(Icons.Rounded.CloudDownload, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(36.dp))
+                        Text("No New Bucket Uploads Yet", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                        Text(
+                            "Add an S3/R2 storage source in Studio Settings, then tap Scan or pull down to index new episodes automatically.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+            }
+        } else {
+            items(updates, key = { it.id }) { update ->
+                GlassCard(
+                    modifier = Modifier.fillMaxWidth(),
+                    contentPadding = PaddingValues(14.dp),
+                    onClick = { onImportAndPlay(update) }
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                GlassTagPill(text = update.providerBadge)
+                                if (update.episodeNumber > 0) {
+                                    GlassTagPill(text = "EP ${update.episodeNumber}")
+                                }
+                                if (update.resolution.isNotBlank()) {
+                                    GlassTagPill(text = update.resolution)
+                                }
+                                if (update.importedToLibrary) {
+                                    GlassTagPill(text = "IN LIBRARY", accent = MaterialTheme.colorScheme.secondary)
+                                }
+                            }
+                            Text(
+                                text = update.seriesTitle.ifBlank { update.displayName },
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = "${update.displayName} • ${(update.sizeBytes / (1024 * 1024)).coerceAtLeast(1)} MB",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        IconButton(onClick = { onDismissUpdate(update.id) }) {
+                            Icon(Icons.Rounded.Close, contentDescription = "Dismiss update", modifier = Modifier.size(18.dp))
+                        }
+                    }
+                    Spacer(Modifier.height(10.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                        Button(onClick = { onImportAndPlay(update) }, modifier = Modifier.weight(1f)) {
+                            Icon(Icons.Rounded.PlayArrow, null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("Import & Play")
+                        }
+                        if (!update.importedToLibrary) {
+                            OutlinedButton(onClick = { onImportOnly(update) }, modifier = Modifier.weight(1f)) {
+                                Icon(Icons.Rounded.Add, null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text("Add to Library")
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
 private fun SeriesPosterCard(
     series: SeriesGroup,
     compact: Boolean,
@@ -490,9 +710,9 @@ private fun SeriesPosterCard(
         modifier = Modifier
             .fillMaxWidth()
             .aspectRatio(2f / 3f)
+            .kuroBounceClick(pressedScale = 0.96f, onClick = onOpenDetail)
             .clip(RoundedCornerShape(16.dp))
             .background(MaterialTheme.colorScheme.surfaceVariant)
-            .clickable(onClick = onOpenDetail)
             .testTag("series_card_${series.seriesKey.take(16)}")
     ) {
         if (series.coverUrl.isNotBlank()) {
@@ -659,12 +879,18 @@ private fun ContinueWatchingCard(
     onClick: () -> Unit
 ) {
     GlassCard(
-        modifier = Modifier.width(196.dp),
-        contentPadding = PaddingValues(10.dp),
+        modifier = Modifier.width(204.dp),
+        contentPadding = PaddingValues(12.dp),
         onClick = onClick
     ) {
-        Text(item.title, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-        Spacer(Modifier.height(3.dp))
+        Text(
+            item.title,
+            style = MaterialTheme.typography.labelLarge,
+            fontWeight = FontWeight.SemiBold,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
+        Spacer(Modifier.height(4.dp))
         Text(
             "${formatTimeCompact(item.lastPositionMs)} / ${formatTimeCompact(item.durationMs)}",
             style = MaterialTheme.typography.labelSmall,
