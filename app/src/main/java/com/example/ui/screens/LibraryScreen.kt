@@ -1,16 +1,22 @@
 package com.example.ui.screens
 
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -26,6 +32,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -41,21 +48,29 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.DriveFileMove
 import androidx.compose.material.icons.automirrored.rounded.ViewList
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.AutoFixHigh
 import androidx.compose.material.icons.rounded.Cast
+import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.CloudDownload
 import androidx.compose.material.icons.rounded.CloudSync
 import androidx.compose.material.icons.rounded.CreateNewFolder
+import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.DoneAll
+import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.FilterList
 import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.GridView
 import androidx.compose.material.icons.rounded.Hub
 import androidx.compose.material.icons.rounded.Movie
+import androidx.compose.material.icons.rounded.NoteAdd
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.SelectAll
 import androidx.compose.material.icons.rounded.StopCircle
 import androidx.compose.material.icons.rounded.Transform
 import androidx.compose.material.icons.rounded.VideoFile
@@ -74,6 +89,8 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -83,6 +100,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
@@ -103,17 +121,25 @@ import com.example.data.model.LibraryViewMode
 import com.example.data.model.MediaKind
 import com.example.data.model.MediaSourceType
 import com.example.data.model.SeriesGroup
+import com.example.data.model.TranscodeProfile
+import com.example.ui.components.BatchRenamerDialog
+import com.example.ui.components.HoldMenuAction
 import com.example.ui.components.KuroBadge
 import com.example.ui.components.KuroBottomSheet
 import com.example.ui.components.KuroConfirmDialog
 import com.example.ui.components.KuroDialog
 import com.example.ui.components.KuroEmptyState
+import com.example.ui.components.KuroHoldContextMenuDialog
 import com.example.ui.components.KuroLottieVisual
 import com.example.ui.components.KuroSectionHeader
 import com.example.ui.components.KuroShimmerBox
 import com.example.ui.components.KuroSurfaceCard
+import com.example.ui.components.LibraryItemEditorDialog
+import com.example.ui.components.MediaRemovalOptionsDialog
+import com.example.ui.components.SeriesMetadataEditorDialog
 import com.example.ui.components.formatTimeCompact
 import com.example.ui.components.kuroBounceClick
+import com.example.ui.components.kuroCombinedBounceClick
 import com.example.ui.components.kuroHorizontalSwipeStepper
 import com.example.ui.theme.KuroMotion
 import com.example.ui.theme.LocalBottomChromePadding
@@ -145,10 +171,36 @@ fun LibraryScreen(
     var activeFilter by remember { mutableStateOf(LibraryFilterOption.ALL) }
     var showFilterSheet by remember { mutableStateOf(false) }
     var showAddMediaDialog by remember { mutableStateOf(false) }
+    var showManualEntryDialog by remember { mutableStateOf(false) }
     var showMagnetDialog by remember { mutableStateOf(false) }
     var showAddCategoryDialog by remember { mutableStateOf(false) }
     var confirmStopTorrent by remember { mutableStateOf(false) }
     var confirmCancelTranscode by remember { mutableStateOf(false) }
+
+    // Hold Contextual Selection Mode + Editors + Batch Renamer + Multi-Option Remove
+    var selectedSeriesKeys by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var editingSingleItem by remember { mutableStateOf<LibraryItem?>(null) }
+    var editingSeriesGroup by remember { mutableStateOf<SeriesGroup?>(null) }
+    var batchRenameItems by remember { mutableStateOf<List<LibraryItem>?>(null) }
+    var removalTargets by remember { mutableStateOf<List<LibraryItem>?>(null) }
+    var showMoveCategoryDialog by remember { mutableStateOf(false) }
+    var holdCategoryTarget by remember { mutableStateOf<String?>(null) }
+    var holdContinueWatchingItem by remember { mutableStateOf<LibraryItem?>(null) }
+    var pendingPreTranscodeItem by remember { mutableStateOf<LibraryItem?>(null) }
+    var chosenTranscodeProfile by remember(prefs.preTranscodeTargetProfile) {
+        mutableStateOf(prefs.preTranscodeTargetProfile)
+    }
+
+    val inSelectionMode = selectedSeriesKeys.isNotEmpty()
+    LaunchedEffect(inSelectionMode) {
+        viewModel.setContextualBarActive(inSelectionMode)
+    }
+    DisposableEffect(Unit) {
+        onDispose { viewModel.setContextualBarActive(false) }
+    }
+    BackHandler(enabled = inSelectionMode) {
+        selectedSeriesKeys = emptySet()
+    }
 
     val localFilePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) {
@@ -176,6 +228,12 @@ fun LibraryScreen(
             sort = prefs.librarySortOption
         )
     }
+    val selectedSeriesGroups = remember(seriesList, selectedSeriesKeys) {
+        seriesList.filter { it.seriesKey in selectedSeriesKeys }
+    }
+    val selectedAllEpisodes = remember(selectedSeriesGroups) {
+        selectedSeriesGroups.flatMap { it.episodes }
+    }
     val continueWatching = remember(allItems) {
         LibrarySeriesOrganizer.continueWatchingItems(allItems)
     }
@@ -196,12 +254,12 @@ fun LibraryScreen(
 
     val fabBottomPadding by animateDpAsState(
         targetValue = effectiveChrome + 16.dp,
-        animationSpec = KuroMotion.spatialSpring(),
+        animationSpec = KuroMotion.expressiveSpring(),
         label = "library_fab_bottom"
     )
     val listBottomPadding by animateDpAsState(
-        targetValue = effectiveChrome + 92.dp,
-        animationSpec = KuroMotion.spatialSpring(),
+        targetValue = if (inSelectionMode) 118.dp else (effectiveChrome + 92.dp),
+        animationSpec = KuroMotion.expressiveSpring(),
         label = "library_list_bottom"
     )
 
@@ -212,15 +270,75 @@ fun LibraryScreen(
             .testTag("library_screen_root")
     ) {
         Column(modifier = Modifier.fillMaxSize()) {
-            // Editorial Top Header with smooth Search crossfade
+            // Editorial Top Header -> smoothly replaced by Contextual Selection Top Bar when holding entries!
             AnimatedContent(
-                targetState = searchOpen,
-                transitionSpec = {
-                    fadeIn(KuroMotion.fastTween()) togetherWith fadeOut(KuroMotion.fastTween())
+                targetState = when {
+                    inSelectionMode -> 2
+                    searchOpen -> 1
+                    else -> 0
                 },
-                label = "library_header_search"
-            ) { isSearching ->
-                if (isSearching) {
+                transitionSpec = {
+                    fadeIn(KuroMotion.enterTween()) togetherWith fadeOut(KuroMotion.exitTween())
+                },
+                label = "library_header_mode"
+            ) { headerMode ->
+                when (headerMode) {
+                    2 -> {
+                        val scheme = MaterialTheme.colorScheme
+                        Surface(
+                            color = scheme.primaryContainer,
+                            shape = RoundedCornerShape(20.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp, vertical = 8.dp)
+                                .testTag("library_contextual_top_bar")
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 8.dp, vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    IconButton(
+                                        onClick = { selectedSeriesKeys = emptySet() },
+                                        modifier = Modifier.testTag("library_selection_close")
+                                    ) {
+                                        Icon(Icons.Rounded.Close, contentDescription = "Exit selection", tint = scheme.onPrimaryContainer)
+                                    }
+                                    Column {
+                                        Text(
+                                            text = "${selectedSeriesGroups.size} selected",
+                                            style = MaterialTheme.typography.titleMedium,
+                                            fontWeight = FontWeight.Bold,
+                                            color = scheme.onPrimaryContainer
+                                        )
+                                        Text(
+                                            text = "${selectedAllEpisodes.size} ${if (selectedAllEpisodes.size == 1) "entry" else "entries"} total",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = scheme.onPrimaryContainer.copy(alpha = 0.78f)
+                                        )
+                                    }
+                                }
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    IconButton(
+                                        onClick = {
+                                            selectedSeriesKeys = if (selectedSeriesKeys.size == seriesList.size) {
+                                                emptySet()
+                                            } else {
+                                                seriesList.map { it.seriesKey }.toSet()
+                                            }
+                                        },
+                                        modifier = Modifier.testTag("library_selection_all")
+                                    ) {
+                                        Icon(Icons.Rounded.SelectAll, contentDescription = "Select all", tint = scheme.onPrimaryContainer)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    1 -> {
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -246,7 +364,8 @@ fun LibraryScreen(
                                 .testTag("library_search_input")
                         )
                     }
-                } else {
+                    }
+                    else -> {
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -311,6 +430,7 @@ fun LibraryScreen(
                             }
                         }
                     }
+                    }
                 }
             }
 
@@ -349,7 +469,15 @@ fun LibraryScreen(
                         shape = CircleShape,
                         color = bg,
                         modifier = Modifier
-                            .kuroBounceClick(pressedScale = 0.94f) { selectedCategory = cat }
+                            .kuroCombinedBounceClick(
+                                pressedScale = 0.94f,
+                                onClick = { selectedCategory = cat },
+                                onLongClick = {
+                                    if (cat != TAB_UPDATES) {
+                                        holdCategoryTarget = cat
+                                    }
+                                }
+                            )
                             .testTag("category_tab_${cat.lowercase().replace(" ", "_")}")
                     ) {
                         Row(
@@ -397,45 +525,65 @@ fun LibraryScreen(
                 }
             }
 
-            // Quick Library Action Rail: Add Folder, Add Episode, Magnet/Torrent Stream, Reindex Downloads, Fetch New R2
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState())
-                    .padding(horizontal = 20.dp, vertical = 4.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically
+            // Quick Library Action Rail: Manual Entry, Add Folder, Add Episode, Batch Rename, Torrent/Magnet, Reindex, Fetch R2
+            AnimatedVisibility(
+                visible = !inSelectionMode,
+                enter = fadeIn(KuroMotion.enterTween()),
+                exit = fadeOut(KuroMotion.exitTween())
             ) {
-                LibraryQuickChip(
-                    icon = Icons.Rounded.FolderOpen,
-                    label = "Add Folder",
-                    tag = "library_add_folder_chip",
-                    onClick = { localFolderPicker.launch(null) }
-                )
-                LibraryQuickChip(
-                    icon = Icons.Rounded.VideoFile,
-                    label = "Add Episode",
-                    tag = "library_add_episode_chip",
-                    onClick = { localFilePicker.launch(arrayOf("video/*", "audio/*")) }
-                )
-                LibraryQuickChip(
-                    icon = Icons.Rounded.Hub,
-                    label = "Torrent / Magnet",
-                    tag = "library_add_magnet_chip",
-                    onClick = { showMagnetDialog = true }
-                )
-                LibraryQuickChip(
-                    icon = Icons.Rounded.Refresh,
-                    label = if (isReindexing) "Reindexing…" else "Reindex Downloads",
-                    tag = "library_reindex_chip",
-                    onClick = { viewModel.reindexDownloadsAndWorkspace() }
-                )
-                LibraryQuickChip(
-                    icon = Icons.Rounded.CloudSync,
-                    label = if (isScanningUpdates) "Fetching R2…" else "Fetch New R2",
-                    tag = "library_fetch_r2_chip",
-                    onClick = { viewModel.scanCloudBucketsNow() }
-                )
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState())
+                        .padding(horizontal = 20.dp, vertical = 4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    LibraryQuickChip(
+                        icon = Icons.Rounded.NoteAdd,
+                        label = "Manual Entry",
+                        tag = "library_manual_entry_chip",
+                        onClick = { showManualEntryDialog = true }
+                    )
+                    LibraryQuickChip(
+                        icon = Icons.Rounded.FolderOpen,
+                        label = "Add Folder",
+                        tag = "library_add_folder_chip",
+                        onClick = { localFolderPicker.launch(null) }
+                    )
+                    LibraryQuickChip(
+                        icon = Icons.Rounded.VideoFile,
+                        label = "Add Episode",
+                        tag = "library_add_episode_chip",
+                        onClick = { localFilePicker.launch(arrayOf("video/*", "audio/*")) }
+                    )
+                    if (allItems.isNotEmpty()) {
+                        LibraryQuickChip(
+                            icon = Icons.Rounded.AutoFixHigh,
+                            label = "Batch Rename",
+                            tag = "library_batch_rename_chip",
+                            onClick = { batchRenameItems = seriesList.flatMap { it.episodes }.ifEmpty { allItems } }
+                        )
+                    }
+                    LibraryQuickChip(
+                        icon = Icons.Rounded.Hub,
+                        label = "Torrent / Magnet",
+                        tag = "library_add_magnet_chip",
+                        onClick = { showMagnetDialog = true }
+                    )
+                    LibraryQuickChip(
+                        icon = Icons.Rounded.Refresh,
+                        label = if (isReindexing) "Reindexing…" else "Reindex Downloads",
+                        tag = "library_reindex_chip",
+                        onClick = { viewModel.reindexDownloadsAndWorkspace() }
+                    )
+                    LibraryQuickChip(
+                        icon = Icons.Rounded.CloudSync,
+                        label = if (isScanningUpdates) "Fetching R2…" else "Fetch New R2",
+                        tag = "library_fetch_r2_chip",
+                        onClick = { viewModel.scanCloudBucketsNow() }
+                    )
+                }
             }
 
             // Live Torrent Streaming Server Status Card (auto-shown while active)
@@ -522,14 +670,15 @@ fun LibraryScreen(
                 }
             }
 
-            // Pull-to-refresh wraps both Cloud Updates Feed and Series Library Grid + horizontal category swipe!
+            // Pull-to-refresh wraps both Cloud Updates Feed and Series Library Grid + calibrated horizontal category swipe
             PullToRefreshBox(
                 isRefreshing = isScanningUpdates || isReindexing,
                 onRefresh = { viewModel.scanCloudBucketsNow() },
                 modifier = Modifier
                     .fillMaxSize()
                     .kuroHorizontalSwipeStepper(
-                        enabled = prefs.swipeBetweenCategoriesEnabled,
+                        enabled = prefs.swipeBetweenCategoriesEnabled && !inSelectionMode,
+                        sensitivityMultiplier = prefs.swipeGestureSensitivity,
                         onSwipeNext = {
                             val idx = allTabs.indexOfFirst { it.equals(selectedCategory, ignoreCase = true) }
                             if (idx >= 0 && idx < allTabs.lastIndex) selectedCategory = allTabs[idx + 1]
@@ -544,10 +693,10 @@ fun LibraryScreen(
                     targetState = selectedCategory == TAB_UPDATES,
                     transitionSpec = {
                         val dir = if (targetState) 1 else -1
-                        (fadeIn(KuroMotion.fastTween()) +
-                            slideInHorizontally(KuroMotion.snappySpring()) { dir * it / 10 }) togetherWith
-                            (fadeOut(KuroMotion.fastTween()) +
-                                slideOutHorizontally(KuroMotion.fastTween()) { -dir * it / 10 })
+                        (fadeIn(KuroMotion.enterTween()) +
+                            slideInHorizontally(KuroMotion.enterTween()) { dir * it / 8 }) togetherWith
+                            (fadeOut(KuroMotion.exitTween()) +
+                                slideOutHorizontally(KuroMotion.exitTween()) { -dir * it / 10 })
                     },
                     label = "library_updates_switch",
                     modifier = Modifier.fillMaxSize()
@@ -609,7 +758,8 @@ fun LibraryScreen(
                                                     onClick = {
                                                         viewModel.playLibraryItem(item)
                                                         onOpenPlayer()
-                                                    }
+                                                    },
+                                                    onLongClick = { holdContinueWatchingItem = item }
                                                 )
                                             }
                                         }
@@ -632,14 +782,14 @@ fun LibraryScreen(
                                     ) {
                                         KuroEmptyState(
                                             title = "Your Cinema Shelf Awaits",
-                                            body = "Stream directly from Cloudflare R2, AWS S3, DigitalOcean Spaces, Backblaze B2, MinIO, URLs, or local files. Pull down anytime to auto-index buckets.",
+                                            body = "Add manual entries, local files, folders, magnet links, or stream from Cloudflare R2 & S3. Hold any card anytime for bulk edit, batch rename, or removal.",
                                             lottie = KuroLottieVisual.EMPTY_STATE,
                                             fallbackIcon = Icons.Rounded.Movie,
                                             actions = {
-                                                Button(onClick = { showAddMediaDialog = true }) {
-                                                    Icon(Icons.Rounded.Add, null, modifier = Modifier.size(18.dp))
+                                                Button(onClick = { showManualEntryDialog = true }) {
+                                                    Icon(Icons.Rounded.NoteAdd, null, modifier = Modifier.size(18.dp))
                                                     Spacer(Modifier.width(6.dp))
-                                                    Text("Add URL")
+                                                    Text("Manual Entry")
                                                 }
                                                 OutlinedButton(
                                                     onClick = { localFilePicker.launch(arrayOf("video/*", "audio/*")) }
@@ -658,23 +808,49 @@ fun LibraryScreen(
                                     key = { it.seriesKey },
                                     contentType = { if (prefs.libraryViewMode == LibraryViewMode.LIST) "series_row" else "series_poster" }
                                 ) { series ->
+                                    val isSelected = series.seriesKey in selectedSeriesKeys
+                                    val toggleSelect = {
+                                        selectedSeriesKeys = if (isSelected) {
+                                            selectedSeriesKeys - series.seriesKey
+                                        } else {
+                                            selectedSeriesKeys + series.seriesKey
+                                        }
+                                    }
                                     if (prefs.libraryViewMode == LibraryViewMode.LIST) {
                                         SeriesListRowCard(
                                             series = series,
-                                            onOpenDetail = { onOpenSeriesDetail(series.seriesKey) },
+                                            selected = isSelected,
+                                            inSelectionMode = inSelectionMode,
+                                            onOpenDetail = {
+                                                if (inSelectionMode) toggleSelect() else onOpenSeriesDetail(series.seriesKey)
+                                            },
+                                            onLongClick = toggleSelect,
                                             onQuickPlay = {
-                                                viewModel.playLibraryItem(series.resumeEpisode)
-                                                onOpenPlayer()
+                                                if (inSelectionMode) {
+                                                    toggleSelect()
+                                                } else {
+                                                    viewModel.playLibraryItem(series.resumeEpisode)
+                                                    onOpenPlayer()
+                                                }
                                             }
                                         )
                                     } else {
                                         SeriesPosterCard(
                                             series = series,
                                             compact = prefs.libraryViewMode == LibraryViewMode.GRID_3,
-                                            onOpenDetail = { onOpenSeriesDetail(series.seriesKey) },
+                                            selected = isSelected,
+                                            inSelectionMode = inSelectionMode,
+                                            onOpenDetail = {
+                                                if (inSelectionMode) toggleSelect() else onOpenSeriesDetail(series.seriesKey)
+                                            },
+                                            onLongClick = toggleSelect,
                                             onQuickPlay = {
-                                                viewModel.playLibraryItem(series.resumeEpisode)
-                                                onOpenPlayer()
+                                                if (inSelectionMode) {
+                                                    toggleSelect()
+                                                } else {
+                                                    viewModel.playLibraryItem(series.resumeEpisode)
+                                                    onOpenPlayer()
+                                                }
                                             }
                                         )
                                     }
@@ -686,18 +862,117 @@ fun LibraryScreen(
             }
         }
 
-        // Add Media FAB — tracks exact measured floating dock + mini-player height
-        FloatingActionButton(
-            onClick = { showAddMediaDialog = true },
-            shape = RoundedCornerShape(18.dp),
-            containerColor = MaterialTheme.colorScheme.primary,
-            contentColor = MaterialTheme.colorScheme.onPrimary,
+        // Contextual Bottom Action Dock (replaces Bottom Navigation Bar while holding/selecting Library entries!)
+        AnimatedVisibility(
+            visible = inSelectionMode,
+            enter = slideInVertically(KuroMotion.enterTween()) { it } + fadeIn(KuroMotion.enterTween()),
+            exit = slideOutVertically(KuroMotion.exitTween()) { it } + fadeOut(KuroMotion.exitTween()),
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .navigationBarsPadding()
+                .padding(horizontal = 14.dp, vertical = 12.dp)
+        ) {
+            val scheme = MaterialTheme.colorScheme
+            Surface(
+                shape = RoundedCornerShape(24.dp),
+                color = scheme.surfaceContainerHighest,
+                shadowElevation = 12.dp,
+                border = BorderStroke(1.dp, scheme.primary.copy(alpha = 0.28f)),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("library_contextual_bottom_dock")
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState())
+                        .padding(horizontal = 8.dp, vertical = 8.dp),
+                    horizontalArrangement = Arrangement.SpaceEvenly,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    if (selectedSeriesGroups.size == 1) {
+                        val sole = selectedSeriesGroups.first()
+                        LibraryContextActionButton(
+                            icon = Icons.Rounded.Edit,
+                            label = "Edit Entry",
+                            tag = "ctx_action_edit",
+                            onClick = {
+                                if (sole.episodes.size == 1) {
+                                    editingSingleItem = sole.episodes.first()
+                                } else {
+                                    editingSeriesGroup = sole
+                                }
+                                selectedSeriesKeys = emptySet()
+                            }
+                        )
+                    }
+                    LibraryContextActionButton(
+                        icon = Icons.Rounded.AutoFixHigh,
+                        label = "Rename",
+                        tag = "ctx_action_batch_rename",
+                        onClick = {
+                            batchRenameItems = selectedAllEpisodes
+                            selectedSeriesKeys = emptySet()
+                        }
+                    )
+                    LibraryContextActionButton(
+                        icon = Icons.AutoMirrored.Rounded.DriveFileMove,
+                        label = "Category",
+                        tag = "ctx_action_move_category",
+                        onClick = { showMoveCategoryDialog = true }
+                    )
+                    LibraryContextActionButton(
+                        icon = Icons.Rounded.DoneAll,
+                        label = "Watched",
+                        tag = "ctx_action_toggle_watched",
+                        onClick = {
+                            val allWatched = selectedAllEpisodes.all { it.isCompleted }
+                            viewModel.setItemsWatched(selectedAllEpisodes, !allWatched)
+                            selectedSeriesKeys = emptySet()
+                        }
+                    )
+                    LibraryContextActionButton(
+                        icon = Icons.Rounded.Transform,
+                        label = "Transcode",
+                        tag = "ctx_action_pretranscode",
+                        onClick = {
+                            pendingPreTranscodeItem = selectedAllEpisodes.firstOrNull { it.sourceUrl.isNotBlank() }
+                                ?: selectedAllEpisodes.firstOrNull()
+                            selectedSeriesKeys = emptySet()
+                        }
+                    )
+                    LibraryContextActionButton(
+                        icon = Icons.Rounded.DeleteOutline,
+                        label = "Remove",
+                        destructive = true,
+                        tag = "ctx_action_remove",
+                        onClick = {
+                            removalTargets = selectedAllEpisodes
+                            selectedSeriesKeys = emptySet()
+                        }
+                    )
+                }
+            }
+        }
+
+        // Add Media FAB — smoothly hides while Contextual Hold Selection Mode is active
+        AnimatedVisibility(
+            visible = !inSelectionMode,
+            enter = fadeIn(KuroMotion.enterTween()),
+            exit = fadeOut(KuroMotion.exitTween()),
             modifier = Modifier
                 .align(Alignment.BottomEnd)
                 .padding(end = 18.dp, bottom = fabBottomPadding)
-                .testTag("add_media_fab")
         ) {
-            Icon(Icons.Rounded.Add, contentDescription = "Add media")
+            FloatingActionButton(
+                onClick = { showAddMediaDialog = true },
+                shape = RoundedCornerShape(18.dp),
+                containerColor = MaterialTheme.colorScheme.primary,
+                contentColor = MaterialTheme.colorScheme.onPrimary,
+                modifier = Modifier.testTag("add_media_fab")
+            ) {
+                Icon(Icons.Rounded.Add, contentDescription = "Add media")
+            }
         }
     }
 
@@ -759,6 +1034,10 @@ fun LibraryScreen(
             showAddMediaDialog = false
             localFolderPicker.launch(null)
         },
+        onManualEntry = {
+            showAddMediaDialog = false
+            showManualEntryDialog = true
+        },
         onDismiss = { showAddMediaDialog = false },
         onAdd = { title, url, sourceType, mediaKind, category ->
             if (url.trim().startsWith("magnet:", ignoreCase = true)) {
@@ -774,6 +1053,274 @@ fun LibraryScreen(
             showAddMediaDialog = false
         }
     )
+
+    // Manual Entry Dialog (no file or folder required)
+    if (showManualEntryDialog) {
+        val defaultCat = if (selectedCategory == "All" || selectedCategory == TAB_UPDATES) "Watching" else selectedCategory
+        LibraryItemEditorDialog(
+            existingItem = null,
+            categories = categories,
+            defaultCategory = defaultCat,
+            onDismiss = { showManualEntryDialog = false },
+            onSaveNew = { title, rawFn, srcUrl, epNum, cat, grp, res, cover, banner, syn, genres, kind, watched ->
+                viewModel.addManualLibraryEntry(
+                    title = title,
+                    rawFilename = rawFn,
+                    sourceUrl = srcUrl,
+                    episodeNumber = epNum,
+                    category = cat,
+                    releaseGroup = grp,
+                    resolution = res,
+                    coverUrl = cover,
+                    bannerUrl = banner,
+                    synopsis = syn,
+                    genres = genres,
+                    mediaKind = kind,
+                    watched = watched
+                )
+            }
+        )
+    }
+
+    // Complete Single-Item Editor Dialog
+    editingSingleItem?.let { item ->
+        LibraryItemEditorDialog(
+            existingItem = item,
+            categories = categories,
+            onDismiss = { editingSingleItem = null },
+            onSaveExisting = { updated -> viewModel.updateLibraryItemFull(updated) }
+        )
+    }
+
+    // Complete Series Metadata Editor Dialog
+    editingSeriesGroup?.let { group ->
+        SeriesMetadataEditorDialog(
+            episodes = group.episodes,
+            categories = categories,
+            onDismiss = { editingSeriesGroup = null },
+            onSave = { newTitle, newCat, newCover, newBanner, newSyn, newGenres, newGroup ->
+                viewModel.updateSeriesMetadata(
+                    episodes = group.episodes,
+                    newTitle = newTitle,
+                    newCategory = newCat,
+                    newCoverUrl = newCover,
+                    newBannerUrl = newBanner,
+                    newSynopsis = newSyn,
+                    newGenres = newGenres,
+                    newReleaseGroup = newGroup
+                )
+            }
+        )
+    }
+
+    // Custom Batch Renamer Dialog
+    batchRenameItems?.let { items ->
+        BatchRenamerDialog(
+            items = items,
+            onDismiss = { batchRenameItems = null },
+            onApply = { previews, renameFiles ->
+                viewModel.applyBatchRename(previews, renameFiles)
+            }
+        )
+    }
+
+    // Multi-Option Removal Dialog (Library Only / Library + Vault / Library + Source File)
+    removalTargets?.let { targets ->
+        MediaRemovalOptionsDialog(
+            targetCount = targets.size,
+            targetLabel = if (targets.size == 1) targets.first().title else "${targets.size} library entries",
+            hasSourceFiles = targets.any { it.sourceUrl.isNotBlank() },
+            onDismiss = { removalTargets = null },
+            onConfirm = { scope ->
+                viewModel.removeLibraryItems(targets, scope)
+                removalTargets = null
+            }
+        )
+    }
+
+    // Batch Move Category Dialog
+    KuroDialog(
+        visible = showMoveCategoryDialog,
+        onDismissRequest = { showMoveCategoryDialog = false },
+        title = "Move ${selectedSeriesGroups.size} Selected to Category",
+        subtitle = "Choose a library category shelf.",
+        dismissAction = {
+            TextButton(onClick = { showMoveCategoryDialog = false }) { Text("Cancel") }
+        }
+    ) {
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            categories.forEach { cat ->
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainerLow,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable {
+                            viewModel.updateSeriesCategory(selectedAllEpisodes, cat)
+                            showMoveCategoryDialog = false
+                            selectedSeriesKeys = emptySet()
+                        }
+                ) {
+                    Text(
+                        text = cat,
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier.padding(14.dp)
+                    )
+                }
+            }
+        }
+    }
+
+    // Pre-Transcode Dialog (including 1080p H.264 & 1080p HEVC!)
+    val transcodeTarget = pendingPreTranscodeItem
+    KuroDialog(
+        visible = transcodeTarget != null,
+        onDismissRequest = { pendingPreTranscodeItem = null },
+        title = "Pre-Transcode Before Playing",
+        subtitle = "Hardware-encode ${transcodeTarget?.title.orEmpty()} with Media3 Transformer.",
+        confirmAction = {
+            Button(
+                onClick = {
+                    val item = transcodeTarget ?: return@Button
+                    pendingPreTranscodeItem = null
+                    viewModel.startPreTranscodeForItem(
+                        item = item,
+                        profile = chosenTranscodeProfile,
+                        autoPlayWhenDone = false
+                    )
+                }
+            ) { Text("Start Pre-Transcode") }
+        },
+        dismissAction = {
+            TextButton(onClick = { pendingPreTranscodeItem = null }) { Text("Cancel") }
+        }
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            listOf(
+                TranscodeProfile.H264_1080P_8MBPS,
+                TranscodeProfile.HEVC_1080P_5MBPS,
+                TranscodeProfile.H264_720P_4MBPS,
+                TranscodeProfile.HEVC_720P_3MBPS,
+                TranscodeProfile.H264_480P_2MBPS
+            ).forEach { profile ->
+                FilterChip(
+                    selected = chosenTranscodeProfile == profile,
+                    onClick = { chosenTranscodeProfile = profile },
+                    label = { Text(profile.label) }
+                )
+            }
+        }
+    }
+
+    // Category Hold Menu
+    holdCategoryTarget?.let { cat ->
+        val catSeries = remember(allItems, cat) {
+            LibrarySeriesOrganizer.groupIntoSeries(allItems, selectedCategory = cat)
+        }
+        val catEpisodes = remember(catSeries) { catSeries.flatMap { it.episodes } }
+        val isCustom = cat != "All" && cat !in KuroViewModel.DEFAULT_CATEGORIES
+        KuroHoldContextMenuDialog(
+            title = cat,
+            subtitle = "${catSeries.size} series • ${catEpisodes.size} entries",
+            onDismiss = { holdCategoryTarget = null },
+            actions = buildList {
+                if (catSeries.isNotEmpty()) {
+                    add(
+                        HoldMenuAction(
+                            id = "cat_select_all",
+                            label = "Select All in \"$cat\"",
+                            subtitle = "Open contextual edit & batch toolbar",
+                            icon = Icons.Rounded.SelectAll,
+                            onClick = {
+                                selectedCategory = cat
+                                selectedSeriesKeys = catSeries.map { it.seriesKey }.toSet()
+                            }
+                        )
+                    )
+                    add(
+                        HoldMenuAction(
+                            id = "cat_batch_rename",
+                            label = "Batch Rename Category",
+                            subtitle = "Rename ${catEpisodes.size} entries with templates or regex",
+                            icon = Icons.Rounded.AutoFixHigh,
+                            onClick = { batchRenameItems = catEpisodes }
+                        )
+                    )
+                }
+                if (isCustom) {
+                    add(
+                        HoldMenuAction(
+                            id = "cat_delete",
+                            label = "Delete Custom Category",
+                            subtitle = "Removes shelf label (keeps your media)",
+                            icon = Icons.Rounded.DeleteOutline,
+                            destructive = true,
+                            onClick = {
+                                if (selectedCategory == cat) selectedCategory = "All"
+                                viewModel.deleteCustomCategory(cat)
+                            }
+                        )
+                    )
+                }
+            }
+        )
+    }
+
+    // Continue Watching Hold Menu
+    holdContinueWatchingItem?.let { item ->
+        KuroHoldContextMenuDialog(
+            title = item.title,
+            subtitle = item.rawFilename.ifBlank { "Continue Watching" },
+            onDismiss = { holdContinueWatchingItem = null },
+            actions = listOf(
+                HoldMenuAction(
+                    id = "cw_play",
+                    label = "Resume Playback",
+                    subtitle = "Continue from ${formatTimeCompact(item.lastPositionMs)}",
+                    icon = Icons.Rounded.PlayArrow,
+                    onClick = {
+                        viewModel.playLibraryItem(item)
+                        onOpenPlayer()
+                    }
+                ),
+                HoldMenuAction(
+                    id = "cw_edit",
+                    label = "Edit Entry Metadata",
+                    subtitle = "Change title, episode #, poster, URL or synopsis",
+                    icon = Icons.Rounded.Edit,
+                    onClick = { editingSingleItem = item }
+                ),
+                HoldMenuAction(
+                    id = "cw_watched",
+                    label = "Mark as Completed",
+                    subtitle = "Clears from Continue Watching rail",
+                    icon = Icons.Rounded.CheckCircle,
+                    onClick = { viewModel.setItemsWatched(listOf(item), true) }
+                ),
+                HoldMenuAction(
+                    id = "cw_pretranscode",
+                    label = "Pre-Transcode",
+                    subtitle = "Hardware-encode 1080p / 720p before watching",
+                    icon = Icons.Rounded.Transform,
+                    onClick = { pendingPreTranscodeItem = item }
+                ),
+                HoldMenuAction(
+                    id = "cw_remove",
+                    label = "Remove Entry…",
+                    subtitle = "Library only, Vault cache, or Delete source",
+                    icon = Icons.Rounded.DeleteOutline,
+                    destructive = true,
+                    onClick = { removalTargets = listOf(item) }
+                )
+            )
+        )
+    }
 
     // Direct Torrent / Magnet Streaming Dialog
     var magnetInput by remember(showMagnetDialog) { mutableStateOf("") }
@@ -1060,10 +1607,43 @@ private fun CloudUpdatesFeedList(
 }
 
 @Composable
+private fun LibraryContextActionButton(
+    icon: ImageVector,
+    label: String,
+    tag: String,
+    destructive: Boolean = false,
+    onClick: () -> Unit
+) {
+    val scheme = MaterialTheme.colorScheme
+    val tint = if (destructive) scheme.error else scheme.primary
+    Column(
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(4.dp),
+        modifier = Modifier
+            .clip(RoundedCornerShape(14.dp))
+            .kuroBounceClick(pressedScale = 0.92f, onClick = onClick)
+            .padding(horizontal = 11.dp, vertical = 6.dp)
+            .testTag(tag)
+    ) {
+        Icon(icon, contentDescription = label, tint = tint, modifier = Modifier.size(22.dp))
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelSmall,
+            color = if (destructive) scheme.error else scheme.onSurface,
+            fontWeight = FontWeight.SemiBold,
+            maxLines = 1
+        )
+    }
+}
+
+@Composable
 private fun SeriesPosterCard(
     series: SeriesGroup,
     compact: Boolean,
+    selected: Boolean,
+    inSelectionMode: Boolean,
     onOpenDetail: () -> Unit,
+    onLongClick: () -> Unit,
     onQuickPlay: () -> Unit
 ) {
     val context = LocalContext.current
@@ -1082,8 +1662,15 @@ private fun SeriesPosterCard(
         modifier = Modifier
             .fillMaxWidth()
             .aspectRatio(2f / 3f)
-            .kuroBounceClick(pressedScale = 0.962f, onClick = onOpenDetail)
+            .kuroCombinedBounceClick(
+                pressedScale = 0.962f,
+                onClick = onOpenDetail,
+                onLongClick = onLongClick
+            )
             .clip(RoundedCornerShape(18.dp))
+            .then(
+                if (selected) Modifier.border(2.5.dp, scheme.primary, RoundedCornerShape(18.dp)) else Modifier
+            )
             .background(scheme.surfaceContainerLow)
             .testTag("series_card_${series.seriesKey.take(16)}")
     ) {
@@ -1151,8 +1738,26 @@ private fun SeriesPosterCard(
                 )
         )
 
-        // Top-Left Unwatched Count Pill (Theme-Aware)
-        if (series.unwatchedCount > 0) {
+        // Top-Left Selection Check OR Unwatched Count Pill
+        if (selected || inSelectionMode) {
+            Surface(
+                shape = CircleShape,
+                color = if (selected) scheme.primary else Color.Black.copy(alpha = 0.62f),
+                modifier = Modifier
+                    .align(Alignment.TopStart)
+                    .padding(8.dp)
+                    .size(26.dp)
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Icon(
+                        imageVector = Icons.Rounded.CheckCircle,
+                        contentDescription = if (selected) "Selected" else "Not selected",
+                        tint = if (selected) scheme.onPrimary else Color.White.copy(alpha = 0.55f),
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
+            }
+        } else if (series.unwatchedCount > 0) {
             Surface(
                 shape = RoundedCornerShape(8.dp),
                 color = scheme.primary,
@@ -1230,20 +1835,38 @@ private fun SeriesPosterCard(
 @Composable
 private fun SeriesListRowCard(
     series: SeriesGroup,
+    selected: Boolean,
+    inSelectionMode: Boolean,
     onOpenDetail: () -> Unit,
+    onLongClick: () -> Unit,
     onQuickPlay: () -> Unit
 ) {
     val context = LocalContext.current
+    val scheme = MaterialTheme.colorScheme
     KuroSurfaceCard(
-        modifier = Modifier.fillMaxWidth(),
+        modifier = Modifier
+            .fillMaxWidth()
+            .then(
+                if (selected) Modifier.border(2.dp, scheme.primary, RoundedCornerShape(20.dp)) else Modifier
+            ),
+        containerColor = if (selected) scheme.primaryContainer.copy(alpha = 0.36f) else scheme.surfaceContainerLow,
         contentPadding = PaddingValues(12.dp),
-        onClick = onOpenDetail
+        onClick = onOpenDetail,
+        onLongClick = onLongClick
     ) {
         Row(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(12.dp),
             modifier = Modifier.fillMaxWidth()
         ) {
+            if (inSelectionMode) {
+                Icon(
+                    imageVector = Icons.Rounded.CheckCircle,
+                    contentDescription = if (selected) "Selected" else "Unselected",
+                    tint = if (selected) scheme.primary else scheme.onSurfaceVariant.copy(alpha = 0.45f),
+                    modifier = Modifier.size(22.dp)
+                )
+            }
             Box(
                 modifier = Modifier
                     .size(width = 54.dp, height = 76.dp)
@@ -1302,7 +1925,8 @@ private fun SeriesListRowCard(
 @Composable
 private fun ContinueWatchingCard(
     item: LibraryItem,
-    onClick: () -> Unit
+    onClick: () -> Unit,
+    onLongClick: () -> Unit
 ) {
     val context = LocalContext.current
     val scheme = MaterialTheme.colorScheme
@@ -1313,7 +1937,8 @@ private fun ContinueWatchingCard(
         shape = RoundedCornerShape(18.dp),
         containerColor = scheme.surfaceContainerLow,
         contentPadding = PaddingValues(10.dp),
-        onClick = onClick
+        onClick = onClick,
+        onLongClick = onLongClick
     ) {
         Row(
             modifier = Modifier.fillMaxSize(),
@@ -1394,6 +2019,7 @@ private fun AddMediaDialog(
     defaultCategory: String,
     onPickLocalFile: () -> Unit,
     onPickLocalFolder: () -> Unit,
+    onManualEntry: () -> Unit,
     onDismiss: () -> Unit,
     onAdd: (title: String, url: String, sourceType: MediaSourceType, mediaKind: MediaKind, category: String) -> Unit
 ) {
@@ -1406,7 +2032,7 @@ private fun AddMediaDialog(
         visible = visible,
         onDismissRequest = onDismiss,
         title = "Add Media",
-        subtitle = "Import a folder, local episode, cloud URL, or magnet:? link.",
+        subtitle = "Create a manual entry (no file required), or import a folder, file, cloud URL, or magnet:? link.",
         confirmAction = {
             Button(
                 enabled = url.isNotBlank(),
@@ -1418,6 +2044,16 @@ private fun AddMediaDialog(
             TextButton(onClick = onDismiss) { Text("Cancel") }
         }
     ) {
+        OutlinedButton(
+            onClick = onManualEntry,
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag("add_media_manual_entry_button")
+        ) {
+            Icon(Icons.Rounded.NoteAdd, null, modifier = Modifier.size(16.dp))
+            Spacer(Modifier.width(6.dp))
+            Text("Manual Entry (No File / Folder Needed)")
+        }
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
             OutlinedButton(
                 onClick = onPickLocalFolder,

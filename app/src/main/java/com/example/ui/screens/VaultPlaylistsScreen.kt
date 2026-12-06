@@ -1,5 +1,6 @@
 package com.example.ui.screens
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -8,6 +9,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -17,10 +19,12 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.QueueMusic
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Bookmark
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.PlayArrow
@@ -43,16 +47,23 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.data.local.CachedMediaEntity
+import com.example.data.model.CloudPlaylist
+import com.example.data.model.MediaBookmark
 import com.example.data.model.UiState
+import com.example.ui.components.HoldMenuAction
 import com.example.ui.components.KuroBadge
 import com.example.ui.components.KuroConfirmDialog
 import com.example.ui.components.KuroDialog
 import com.example.ui.components.KuroEmptyState
+import com.example.ui.components.KuroHoldContextMenuDialog
 import com.example.ui.components.KuroLottieVisual
 import com.example.ui.components.KuroSegmentedTabs
 import com.example.ui.components.KuroSurfaceCard
@@ -64,9 +75,14 @@ import com.example.viewmodel.KuroViewModel
 @Composable
 fun VaultPlaylistsScreen(
     viewModel: KuroViewModel,
-    onOpenPlayer: () -> Unit
+    onOpenPlayer: () -> Unit,
+    onBack: (() -> Unit)? = null
 ) {
+    if (onBack != null) {
+        BackHandler(onBack = onBack)
+    }
     val scheme = MaterialTheme.colorScheme
+    val clipboard = LocalClipboardManager.current
     val vaultItems by viewModel.vaultItems.collectAsStateWithLifecycle()
     val playlistsState by viewModel.playlistsState.collectAsStateWithLifecycle()
     val libraryItems by viewModel.libraryItems.collectAsStateWithLifecycle()
@@ -80,16 +96,22 @@ fun VaultPlaylistsScreen(
     var pendingConfirmLabel by remember { mutableStateOf("Delete") }
     var pendingConfirmAction by remember { mutableStateOf<(() -> Unit)?>(null) }
 
+    var holdVaultItem by remember { mutableStateOf<CachedMediaEntity?>(null) }
+    var holdPlaylist by remember { mutableStateOf<CloudPlaylist?>(null) }
+    var holdBookmark by remember { mutableStateOf<MediaBookmark?>(null) }
+
     val measuredChrome = LocalBottomChromePadding.current
-    val bottomPadding = (if (measuredChrome > 0.dp) measuredChrome else 104.dp) + 32.dp
+    val bottomPadding = if (onBack != null) 36.dp else (if (measuredChrome > 0.dp) measuredChrome else 104.dp) + 32.dp
     val playlists = (playlistsState as? UiState.Success)?.data.orEmpty()
 
     LazyColumn(
         modifier = Modifier
             .fillMaxSize()
             .statusBarsPadding()
+            .let { if (onBack != null) it.navigationBarsPadding() else it }
             .kuroHorizontalSwipeStepper(
                 enabled = prefs.swipeBetweenCategoriesEnabled,
+                sensitivityMultiplier = prefs.swipeGestureSensitivity,
                 onSwipeNext = { if (selectedTab < 2) selectedTab++ },
                 onSwipePrev = { if (selectedTab > 0) selectedTab-- }
             )
@@ -98,17 +120,31 @@ fun VaultPlaylistsScreen(
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
         item(key = "header", contentType = "header") {
-            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                Text(
-                    text = "Vault & Lists",
-                    style = MaterialTheme.typography.headlineMedium,
-                    fontWeight = FontWeight.Bold
-                )
-                Text(
-                    text = "Offline AES-256-GCM chunks, custom playlists & scene pins",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = scheme.onSurfaceVariant
-                )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                if (onBack != null) {
+                    IconButton(
+                        onClick = onBack,
+                        modifier = Modifier.testTag("vault_back_button")
+                    ) {
+                        Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Back to More")
+                    }
+                }
+                Column(verticalArrangement = Arrangement.spacedBy(2.dp), modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "Vault & Lists",
+                        style = MaterialTheme.typography.headlineMedium,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Text(
+                        text = "Offline AES-256-GCM chunks, custom playlists & scene pins",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = scheme.onSurfaceVariant
+                    )
+                }
             }
         }
 
@@ -182,7 +218,8 @@ fun VaultPlaylistsScreen(
                                     viewModel.playVaultItem(item)
                                     onOpenPlayer()
                                 }
-                            } else null
+                            } else null,
+                            onLongClick = { holdVaultItem = item }
                         ) {
                             Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
                                 Icon(Icons.Rounded.Lock, null, tint = scheme.primary)
@@ -292,7 +329,11 @@ fun VaultPlaylistsScreen(
                     }
                 } else {
                     items(playlists, key = { "pl_${it.id}" }, contentType = { "playlist_item" }) { pl ->
-                        KuroSurfaceCard(modifier = Modifier.fillMaxWidth(), contentPadding = PaddingValues(14.dp)) {
+                        KuroSurfaceCard(
+                            modifier = Modifier.fillMaxWidth(),
+                            contentPadding = PaddingValues(14.dp),
+                            onLongClick = { holdPlaylist = pl }
+                        ) {
                             Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
                                 Icon(Icons.AutoMirrored.Rounded.QueueMusic, null, tint = scheme.primary)
                                 Spacer(Modifier.width(12.dp))
@@ -356,7 +397,8 @@ fun VaultPlaylistsScreen(
                                     viewModel.playLibraryItem(target.copy(lastPositionMs = bm.positionMs))
                                     onOpenPlayer()
                                 }
-                            }
+                            },
+                            onLongClick = { holdBookmark = bm }
                         ) {
                             Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
                                 Icon(Icons.Rounded.Bookmark, null, tint = scheme.primary)
@@ -437,4 +479,113 @@ fun VaultPlaylistsScreen(
         onConfirm = { pendingConfirmAction?.invoke() },
         onDismiss = { pendingConfirmAction = null }
     )
+
+    holdVaultItem?.let { vItem ->
+        val isActive = vItem.downloadState == "DOWNLOADING" || vItem.downloadState == "QUEUED"
+        val actions = buildList {
+            if (!isActive) {
+                add(
+                    HoldMenuAction(
+                        id = "vault_play",
+                        label = "Play Encrypted Vault Media",
+                        subtitle = "Instant KRV2 AES-256-GCM playback",
+                        icon = Icons.Rounded.PlayArrow
+                    ) {
+                        viewModel.playVaultItem(vItem)
+                        onOpenPlayer()
+                    }
+                )
+            }
+            add(
+                HoldMenuAction(
+                    id = "vault_remove",
+                    label = if (isActive) "Cancel Vault Download" else "Delete Encrypted Cache",
+                    subtitle = "Library entry stays intact",
+                    icon = Icons.Rounded.DeleteOutline,
+                    destructive = true
+                ) {
+                    if (isActive) {
+                        viewModel.cancelVaultDownload(vItem.itemId)
+                    } else {
+                        viewModel.deleteVaultItem(vItem.itemId)
+                    }
+                }
+            )
+        }
+        KuroHoldContextMenuDialog(
+            title = vItem.title,
+            subtitle = "${vItem.downloadState} • ${(vItem.fileSizeBytes / (1024 * 1024)).coerceAtLeast(1)} MB",
+            actions = actions,
+            onDismiss = { holdVaultItem = null }
+        )
+    }
+
+    holdPlaylist?.let { pl ->
+        KuroHoldContextMenuDialog(
+            title = pl.name,
+            subtitle = "${pl.itemIds.size} item(s)",
+            actions = listOf(
+                HoldMenuAction(
+                    id = "playlist_play",
+                    label = "Play Playlist",
+                    subtitle = "Start from first available episode",
+                    icon = Icons.Rounded.PlayArrow
+                ) {
+                    val first = libraryItems.firstOrNull { it.id in pl.itemIds }
+                    if (first != null) {
+                        viewModel.playLibraryItem(first)
+                        onOpenPlayer()
+                    } else {
+                        viewModel.showToast("Add items to play this list")
+                    }
+                },
+                HoldMenuAction(
+                    id = "playlist_delete",
+                    label = "Delete Playlist",
+                    subtitle = "Media files will not be deleted",
+                    icon = Icons.Rounded.DeleteOutline,
+                    destructive = true
+                ) { viewModel.deletePlaylist(pl.id) }
+            ),
+            onDismiss = { holdPlaylist = null }
+        )
+    }
+
+    holdBookmark?.let { bm ->
+        KuroHoldContextMenuDialog(
+            title = bm.note,
+            subtitle = "${bm.mediaTitle} • ${formatTimeCompact(bm.positionMs)}",
+            actions = listOf(
+                HoldMenuAction(
+                    id = "bm_jump",
+                    label = "Jump to Scene",
+                    subtitle = "Open theater at ${formatTimeCompact(bm.positionMs)}",
+                    icon = Icons.Rounded.PlayArrow
+                ) {
+                    val target = libraryItems.firstOrNull { it.id == bm.mediaId }
+                    if (target != null) {
+                        viewModel.playLibraryItem(target.copy(lastPositionMs = bm.positionMs))
+                        onOpenPlayer()
+                    }
+                },
+                HoldMenuAction(
+                    id = "bm_copy",
+                    label = "Copy Scene Note",
+                    subtitle = "Copy title, timestamp & note",
+                    icon = Icons.Rounded.ContentCopy
+                ) {
+                    clipboard.setText(AnnotatedString("${bm.mediaTitle} @ ${formatTimeCompact(bm.positionMs)} — ${bm.note}"))
+                    viewModel.showToast("Scene pin copied")
+                },
+                HoldMenuAction(
+                    id = "bm_delete",
+                    label = "Delete Scene Pin",
+                    subtitle = "Remove this bookmark",
+                    icon = Icons.Rounded.DeleteOutline,
+                    destructive = true
+                ) { viewModel.deleteBookmark(bm.id) }
+            ),
+            onDismiss = { holdBookmark = null }
+        )
+    }
 }

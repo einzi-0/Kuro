@@ -46,11 +46,9 @@ import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.QueueMusic
 import androidx.compose.material.icons.rounded.Groups
+import androidx.compose.material.icons.rounded.MoreHoriz
 import androidx.compose.material.icons.rounded.Movie
-import androidx.compose.material.icons.rounded.Person
-import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.windowsizeclass.ExperimentalMaterial3WindowSizeClassApi
 import androidx.compose.material3.windowsizeclass.WindowWidthSizeClass
 import androidx.compose.material3.windowsizeclass.calculateWindowSizeClass
@@ -78,12 +76,18 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.data.library.LibrarySeriesOrganizer
 import com.example.data.local.KuroPreferences
 import com.example.data.model.WatchRoomMode
+import androidx.compose.material.icons.rounded.Cast
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.OpenInFull
+import androidx.compose.material.icons.rounded.Transform
 import com.example.ui.components.AudioReactiveBackdrop
 import com.example.ui.components.CastDeviceModalSheet
 import com.example.ui.components.DismissibleMiniPlayerPill
 import com.example.ui.components.FloatingGlassNavBar
 import com.example.ui.components.FloatingNavItem
+import com.example.ui.components.HoldMenuAction
 import com.example.ui.components.KuroFloatingToastPill
+import com.example.ui.components.KuroHoldContextMenuDialog
 import com.example.ui.components.KuroNavigationRail
 import com.example.ui.screens.LibraryScreen
 import com.example.ui.screens.PlayerScreen
@@ -91,6 +95,7 @@ import com.example.ui.screens.ProfileScreen
 import com.example.ui.screens.SeriesDetailScreen
 import com.example.ui.screens.SettingsScreen
 import com.example.ui.screens.SetupWizardScreen
+import com.example.ui.screens.StatsScreen
 import com.example.ui.screens.VaultPlaylistsScreen
 import com.example.ui.screens.WatchPartyScreen
 import com.example.ui.components.kuroBackdropBlur
@@ -104,9 +109,7 @@ import kotlinx.coroutines.launch
 
 private const val ROUTE_LIBRARY = "library"
 private const val ROUTE_PARTY = "party"
-private const val ROUTE_VAULT = "vault"
-private const val ROUTE_PROFILE = "profile"
-private const val ROUTE_SETTINGS = "settings"
+private const val ROUTE_MORE = "more"
 
 private const val ACTION_PIP_CONTROL = "com.example.kuro.ACTION_PIP_CONTROL"
 private const val EXTRA_PIP_COMMAND = "pip_command"
@@ -114,10 +117,17 @@ private const val PIP_CMD_REWIND = 1
 private const val PIP_CMD_TOGGLE = 2
 private const val PIP_CMD_FORWARD = 3
 
+private enum class MoreDestination {
+    STATS,
+    VAULT,
+    STUDIO
+}
+
 private enum class RootStage {
     WIZARD,
     MAIN,
     SERIES_DETAIL,
+    MORE_SUBPAGE,
     PLAYER
 }
 
@@ -346,11 +356,14 @@ fun KuroRootApp(
     // Recomposition-isolated root collectors: ZERO 200ms positionMs ticks touch KuroRootApp!
     val shellConfig by viewModel.shellConfig.collectAsStateWithLifecycle()
     val miniSummary by viewModel.miniPlayerSummary.collectAsStateWithLifecycle()
+    val isContextualBarActive by viewModel.isContextualBarActive.collectAsStateWithLifecycle()
 
     var selectedTab by remember { mutableStateOf(ROUTE_LIBRARY) }
     var selectedSeriesKey by remember { mutableStateOf<String?>(null) }
+    var activeMoreDestination by remember { mutableStateOf<MoreDestination?>(null) }
     var isPlayerFullscreen by remember { mutableStateOf(false) }
     var showCastSheet by remember { mutableStateOf(false) }
+    var showMiniPlayerHoldMenu by remember { mutableStateOf(false) }
     var askedNotificationPermission by remember { mutableStateOf(false) }
 
     val notificationPermLauncher = rememberLauncherForActivityResult(
@@ -422,9 +435,7 @@ fun KuroRootApp(
         listOf(
             FloatingNavItem(ROUTE_LIBRARY, "Library", Icons.Rounded.Movie, "nav_library"),
             FloatingNavItem(ROUTE_PARTY, "Party", Icons.Rounded.Groups, "nav_party"),
-            FloatingNavItem(ROUTE_VAULT, "Vault", Icons.AutoMirrored.Rounded.QueueMusic, "nav_vault"),
-            FloatingNavItem(ROUTE_PROFILE, "Profile", Icons.Rounded.Person, "nav_profile"),
-            FloatingNavItem(ROUTE_SETTINGS, "Studio", Icons.Rounded.Tune, "nav_settings")
+            FloatingNavItem(ROUTE_MORE, "More", Icons.Rounded.MoreHoriz, "nav_more")
         )
     }
 
@@ -432,6 +443,7 @@ fun KuroRootApp(
         !shellConfig.setupWizardCompleted -> RootStage.WIZARD
         isPlayerFullscreen -> RootStage.PLAYER
         selectedSeriesKey != null -> RootStage.SERIES_DETAIL
+        activeMoreDestination != null -> RootStage.MORE_SUBPAGE
         else -> RootStage.MAIN
     }
 
@@ -443,6 +455,10 @@ fun KuroRootApp(
 
     KuroTheme(
         preset = shellConfig.themePreset,
+        customThemeEnabled = shellConfig.customThemeEnabled,
+        customPrimaryArgb = shellConfig.customPrimaryArgb,
+        customSecondaryArgb = shellConfig.customSecondaryArgb,
+        customBackgroundArgb = shellConfig.customBackgroundArgb,
         lowEndMode = shellConfig.lowEndMode,
         audioReactiveEnabled = shellConfig.audioReactiveGlow,
         audioEnergyFlow = viewModel.audioEnergyFlow
@@ -478,7 +494,7 @@ fun KuroRootApp(
                         } else {
                             pagerState.animateScrollToPage(
                                 page = targetIdx,
-                                animationSpec = KuroMotion.snappySpring()
+                                animationSpec = KuroMotion.emphasizedTween()
                             )
                         }
                     }
@@ -488,7 +504,7 @@ fun KuroRootApp(
                     modifier = Modifier
                         .fillMaxSize()
                         .kuroBackdropBlur(
-                            active = showCastSheet && shellConfig.blurEffectsEnabled,
+                            active = (showCastSheet || showMiniPlayerHoldMenu) && shellConfig.blurEffectsEnabled,
                             radiusDp = 12.dp
                         )
                 ) {
@@ -498,42 +514,42 @@ fun KuroRootApp(
                             if (transitionStyle == "INSTANT") {
                                 fadeIn(androidx.compose.animation.core.snap()).togetherWith(fadeOut(androidx.compose.animation.core.snap()))
                             } else if (transitionStyle == "FADE_ONLY") {
-                                fadeIn(KuroMotion.fastTween()).togetherWith(fadeOut(KuroMotion.fastTween()))
+                                fadeIn(KuroMotion.enterTween()).togetherWith(fadeOut(KuroMotion.exitTween()))
                             } else if (transitionStyle == "SNAPPY_SCALE") {
-                                (scaleIn(KuroMotion.snappySpring(), initialScale = 0.96f) + fadeIn(KuroMotion.fastTween()))
-                                    .togetherWith(scaleOut(KuroMotion.fastTween(), targetScale = 0.98f) + fadeOut(KuroMotion.fastTween()))
+                                (scaleIn(KuroMotion.enterTween(), initialScale = 0.95f) + fadeIn(KuroMotion.enterTween()))
+                                    .togetherWith(scaleOut(KuroMotion.exitTween(), targetScale = 0.97f) + fadeOut(KuroMotion.exitTween()))
                             } else {
                                 when {
                                     targetState == RootStage.PLAYER -> {
-                                        (slideInVertically(KuroMotion.snappySpring()) { it / 10 } +
-                                            scaleIn(KuroMotion.snappySpring(), initialScale = 0.97f) +
-                                            fadeIn(KuroMotion.fastTween()))
-                                            .togetherWith(fadeOut(KuroMotion.fastTween()))
+                                        (slideInVertically(KuroMotion.enterTween()) { it / 9 } +
+                                            scaleIn(KuroMotion.enterTween(), initialScale = 0.96f) +
+                                            fadeIn(KuroMotion.enterTween()))
+                                            .togetherWith(fadeOut(KuroMotion.exitTween()))
                                     }
                                     initialState == RootStage.PLAYER -> {
-                                        fadeIn(KuroMotion.fastTween()).togetherWith(
-                                            slideOutVertically(KuroMotion.snappySpring()) { it / 9 } +
-                                                scaleOut(KuroMotion.fastTween(), targetScale = 0.97f) +
-                                                fadeOut(KuroMotion.fastTween())
+                                        fadeIn(KuroMotion.enterTween()).togetherWith(
+                                            slideOutVertically(KuroMotion.exitTween()) { it / 8 } +
+                                                scaleOut(KuroMotion.exitTween(), targetScale = 0.96f) +
+                                                fadeOut(KuroMotion.exitTween())
                                         )
                                     }
-                                    targetState == RootStage.SERIES_DETAIL -> {
-                                        (slideInHorizontally(KuroMotion.snappySpring()) { it / 7 } +
-                                            fadeIn(KuroMotion.fastTween()))
+                                    targetState == RootStage.SERIES_DETAIL || targetState == RootStage.MORE_SUBPAGE -> {
+                                        (slideInHorizontally(KuroMotion.enterTween()) { it / 6 } +
+                                            fadeIn(KuroMotion.enterTween()))
                                             .togetherWith(
-                                                slideOutHorizontally(KuroMotion.fastTween()) { -it / 12 } +
-                                                    fadeOut(KuroMotion.fastTween())
+                                                slideOutHorizontally(KuroMotion.exitTween()) { -it / 10 } +
+                                                    fadeOut(KuroMotion.exitTween())
                                             )
                                     }
-                                    initialState == RootStage.SERIES_DETAIL -> {
-                                        (slideInHorizontally(KuroMotion.snappySpring()) { -it / 12 } +
-                                            fadeIn(KuroMotion.fastTween()))
+                                    initialState == RootStage.SERIES_DETAIL || initialState == RootStage.MORE_SUBPAGE -> {
+                                        (slideInHorizontally(KuroMotion.enterTween()) { -it / 10 } +
+                                            fadeIn(KuroMotion.enterTween()))
                                             .togetherWith(
-                                                slideOutHorizontally(KuroMotion.fastTween()) { it / 7 } +
-                                                    fadeOut(KuroMotion.fastTween())
+                                                slideOutHorizontally(KuroMotion.exitTween()) { it / 6 } +
+                                                    fadeOut(KuroMotion.exitTween())
                                             )
                                     }
-                                    else -> fadeIn(KuroMotion.fastTween()).togetherWith(fadeOut(KuroMotion.fastTween()))
+                                    else -> fadeIn(KuroMotion.enterTween()).togetherWith(fadeOut(KuroMotion.exitTween()))
                                 }
                             }
                         },
@@ -605,6 +621,26 @@ fun KuroRootApp(
                                 }
                             }
 
+                            RootStage.MORE_SUBPAGE -> {
+                                when (activeMoreDestination) {
+                                    MoreDestination.STATS -> StatsScreen(
+                                        viewModel = viewModel,
+                                        onBack = { activeMoreDestination = null }
+                                    )
+                                    MoreDestination.VAULT -> VaultPlaylistsScreen(
+                                        viewModel = viewModel,
+                                        onOpenPlayer = { isPlayerFullscreen = true },
+                                        onBack = { activeMoreDestination = null }
+                                    )
+                                    MoreDestination.STUDIO -> SettingsScreen(
+                                        viewModel = viewModel,
+                                        onOpenPlayer = { isPlayerFullscreen = true },
+                                        onBack = { activeMoreDestination = null }
+                                    )
+                                    null -> Unit
+                                }
+                            }
+
                             RootStage.MAIN -> {
                                 CompositionLocalProvider(LocalBottomChromePadding provides bottomChromeHeightDp) {
                                     Row(modifier = Modifier.fillMaxSize()) {
@@ -620,7 +656,7 @@ fun KuroRootApp(
                                                             if (transitionStyle == "INSTANT") {
                                                                 pagerState.scrollToPage(idx)
                                                             } else {
-                                                                pagerState.animateScrollToPage(idx, animationSpec = KuroMotion.snappySpring())
+                                                                pagerState.animateScrollToPage(idx, animationSpec = KuroMotion.emphasizedTween())
                                                             }
                                                         }
                                                     }
@@ -628,10 +664,10 @@ fun KuroRootApp(
                                             )
                                         }
                                         Box(modifier = Modifier.weight(1f).fillMaxSize()) {
-                                            // 120Hz HorizontalPager: instant swipe left/right between all 5 pages with zero re-mount lag!
+                                            // 120Hz HorizontalPager: swipe left/right between Library, Party & More
                                             HorizontalPager(
                                                 state = pagerState,
-                                                userScrollEnabled = shellConfig.swipeBetweenTabsEnabled,
+                                                userScrollEnabled = shellConfig.swipeBetweenTabsEnabled && !isContextualBarActive,
                                                 beyondViewportPageCount = 1,
                                                 key = { navTabs[it].route },
                                                 modifier = Modifier.fillMaxSize()
@@ -641,7 +677,7 @@ fun KuroRootApp(
                                                     when (tab) {
                                                         ROUTE_LIBRARY -> LibraryScreen(
                                                             viewModel = viewModel,
-                                                            miniPlayerVisible = miniPlayerVisible,
+                                                            miniPlayerVisible = miniPlayerVisible && !isContextualBarActive,
                                                             onOpenSeriesDetail = { key -> selectedSeriesKey = key },
                                                             onOpenPlayer = { isPlayerFullscreen = true },
                                                             onOpenCastSheet = { showCastSheet = true }
@@ -650,70 +686,78 @@ fun KuroRootApp(
                                                             viewModel = viewModel,
                                                             onOpenFullscreenPlayer = { isPlayerFullscreen = true }
                                                         )
-                                                        ROUTE_VAULT -> VaultPlaylistsScreen(
+                                                        ROUTE_MORE -> ProfileScreen(
                                                             viewModel = viewModel,
-                                                            onOpenPlayer = { isPlayerFullscreen = true }
-                                                        )
-                                                        ROUTE_PROFILE -> ProfileScreen(viewModel = viewModel)
-                                                        ROUTE_SETTINGS -> SettingsScreen(
-                                                            viewModel = viewModel,
-                                                            onOpenPlayer = { isPlayerFullscreen = true }
+                                                            onOpenStats = { activeMoreDestination = MoreDestination.STATS },
+                                                            onOpenVault = { activeMoreDestination = MoreDestination.VAULT },
+                                                            onOpenStudio = { activeMoreDestination = MoreDestination.STUDIO }
                                                         )
                                                     }
                                                 }
                                             }
 
-                                            // Measured Floating Bottom Chrome Stack -> publishes exact clearance to all screens!
-                                            Column(
+                                            // Measured Floating Bottom Chrome Stack -> smoothly hides when Contextual Hold Action Mode takes over!
+                                            androidx.compose.animation.AnimatedVisibility(
+                                                visible = !isContextualBarActive,
+                                                enter = slideInVertically(KuroMotion.enterTween()) { it } +
+                                                    fadeIn(KuroMotion.enterTween()),
+                                                exit = slideOutVertically(KuroMotion.exitTween()) { it } +
+                                                    fadeOut(KuroMotion.exitTween()),
                                                 modifier = Modifier
                                                     .align(Alignment.BottomCenter)
                                                     .fillMaxWidth()
-                                                    .onSizeChanged { size ->
-                                                        val measured = with(density) { size.height.toDp() }
-                                                        bottomChromeHeightDp = measured.coerceAtLeast(if (useNavigationRail) 16.dp else 84.dp)
-                                                    }
-                                                    .navigationBarsPadding(),
-                                                horizontalAlignment = Alignment.CenterHorizontally
                                             ) {
-                                                AnimatedVisibility(
-                                                    visible = miniPlayerVisible,
-                                                    enter = slideInVertically(KuroMotion.snappySpring()) { it / 2 } +
-                                                        fadeIn(KuroMotion.fastTween()),
-                                                    exit = slideOutVertically(KuroMotion.fastTween()) { it / 2 } +
-                                                        fadeOut(KuroMotion.fastTween())
+                                                Column(
+                                                    modifier = Modifier
+                                                        .fillMaxWidth()
+                                                        .onSizeChanged { size ->
+                                                            val measured = with(density) { size.height.toDp() }
+                                                            bottomChromeHeightDp = measured.coerceAtLeast(if (useNavigationRail) 16.dp else 84.dp)
+                                                        }
+                                                        .navigationBarsPadding(),
+                                                    horizontalAlignment = Alignment.CenterHorizontally
                                                 ) {
-                                                    DismissibleMiniPlayerPill(
-                                                        title = miniSummary.title,
-                                                        subtitle = if (miniSummary.isOfflineVault) {
-                                                            "KRV2 Vault • Swipe ←/→ dismiss"
-                                                        } else {
-                                                            "Swipe ↑ theater • Swipe ←/→ dismiss"
-                                                        },
-                                                        isPlaying = miniSummary.isPlaying,
-                                                        onExpand = { isPlayerFullscreen = true },
-                                                        onTogglePlayPause = { viewModel.playerController.togglePlayPause() },
-                                                        onDismiss = { viewModel.dismissMiniPlayer() }
-                                                    )
-                                                }
+                                                    AnimatedVisibility(
+                                                        visible = miniPlayerVisible,
+                                                        enter = slideInVertically(KuroMotion.enterTween()) { it / 2 } +
+                                                            fadeIn(KuroMotion.enterTween()),
+                                                        exit = slideOutVertically(KuroMotion.exitTween()) { it / 2 } +
+                                                            fadeOut(KuroMotion.exitTween())
+                                                    ) {
+                                                        DismissibleMiniPlayerPill(
+                                                            title = miniSummary.title,
+                                                            subtitle = if (miniSummary.isOfflineVault) {
+                                                                "KRV2 Vault • Hold for options • Swipe dismiss"
+                                                            } else {
+                                                                "Hold for options • Swipe ↑ theater • ←/→ dismiss"
+                                                            },
+                                                            isPlaying = miniSummary.isPlaying,
+                                                            onExpand = { isPlayerFullscreen = true },
+                                                            onTogglePlayPause = { viewModel.playerController.togglePlayPause() },
+                                                            onDismiss = { viewModel.dismissMiniPlayer() },
+                                                            onLongClick = { showMiniPlayerHoldMenu = true }
+                                                        )
+                                                    }
 
-                                                if (!useNavigationRail) {
-                                                    FloatingGlassNavBar(
-                                                        items = navTabs,
-                                                        selectedRoute = selectedTab,
-                                                        onSelect = { route ->
-                                                            selectedTab = route
-                                                            val idx = navTabs.indexOfFirst { it.route == route }
-                                                            if (idx >= 0) {
-                                                                pagerScope.launch {
-                                                                    if (transitionStyle == "INSTANT") {
-                                                                        pagerState.scrollToPage(idx)
-                                                                    } else {
-                                                                        pagerState.animateScrollToPage(idx, animationSpec = KuroMotion.snappySpring())
+                                                    if (!useNavigationRail) {
+                                                        FloatingGlassNavBar(
+                                                            items = navTabs,
+                                                            selectedRoute = selectedTab,
+                                                            onSelect = { route ->
+                                                                selectedTab = route
+                                                                val idx = navTabs.indexOfFirst { it.route == route }
+                                                                if (idx >= 0) {
+                                                                    pagerScope.launch {
+                                                                        if (transitionStyle == "INSTANT") {
+                                                                            pagerState.scrollToPage(idx)
+                                                                        } else {
+                                                                            pagerState.animateScrollToPage(idx, animationSpec = KuroMotion.emphasizedTween())
+                                                                        }
                                                                     }
                                                                 }
                                                             }
-                                                        }
-                                                    )
+                                                        )
+                                                    }
                                                 }
                                             }
                                         }
@@ -737,6 +781,56 @@ fun KuroRootApp(
                     CastDeviceModalSheet(
                         viewModel = viewModel,
                         onDismiss = { showCastSheet = false }
+                    )
+                }
+
+                if (showMiniPlayerHoldMenu) {
+                    KuroHoldContextMenuDialog(
+                        title = miniSummary.title.ifBlank { "Now Playing" },
+                        subtitle = "Mini-Player Hold Actions",
+                        onDismiss = { showMiniPlayerHoldMenu = false },
+                        actions = listOf(
+                            HoldMenuAction(
+                                id = "mini_expand",
+                                label = "Open Fullscreen Theater",
+                                subtitle = "Expand controls, subtitles & Danmaku",
+                                icon = Icons.Rounded.OpenInFull,
+                                onClick = { isPlayerFullscreen = true }
+                            ),
+                            HoldMenuAction(
+                                id = "mini_cast",
+                                label = "Cast to TV / DLNA",
+                                subtitle = "Stream to Wi-Fi smart TV or Chromecast",
+                                icon = Icons.Rounded.Cast,
+                                onClick = { showCastSheet = true }
+                            ),
+                            HoldMenuAction(
+                                id = "mini_pretranscode",
+                                label = "Pre-Transcode Current",
+                                subtitle = "Hardware-encode with Media3 Transformer",
+                                icon = Icons.Rounded.Transform,
+                                onClick = {
+                                    val matching = viewModel.libraryItems.value.firstOrNull { it.id == miniSummary.mediaId }
+                                    if (matching != null) {
+                                        viewModel.startPreTranscodeForItem(
+                                            item = matching,
+                                            profile = viewModel.prefs.value.preTranscodeTargetProfile,
+                                            autoPlayWhenDone = false
+                                        )
+                                    } else {
+                                        viewModel.showToast("Add this stream to Library to pre-transcode")
+                                    }
+                                }
+                            ),
+                            HoldMenuAction(
+                                id = "mini_dismiss",
+                                label = "Stop & Dismiss Mini-Player",
+                                subtitle = "Pause playback and close bar",
+                                icon = Icons.Rounded.Close,
+                                destructive = true,
+                                onClick = { viewModel.dismissMiniPlayer() }
+                            )
+                        )
                     )
                 }
             }
@@ -828,6 +922,7 @@ private fun PlayerStageHost(
         horizontalSeekGestureEnabled = prefs.horizontalSeekGestureEnabled,
         pinchToZoomGestureEnabled = prefs.pinchToZoomGestureEnabled,
         swipeDownToMinimizeEnabled = prefs.swipeDownToMinimizeEnabled,
+        gestureSensitivity = prefs.playerGestureSensitivity,
         controlsAutoHideSeconds = prefs.controlsAutoHideSeconds,
         showRemainingTime = prefs.showRemainingTime,
         showFilmstripPreviewOnScrub = prefs.showFilmstripPreviewOnScrub,

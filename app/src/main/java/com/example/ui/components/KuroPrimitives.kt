@@ -14,9 +14,12 @@ import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
 import android.os.Build
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsDraggedAsState
 import androidx.compose.foundation.interaction.collectIsPressedAsState
@@ -98,6 +101,7 @@ import com.example.ui.theme.kuroPressScale
  * - Zero interaction/animation allocations when [onClick] is null.
  * - Uses zero-allocation `Modifier.Node` [kuroPressScale] when interactive.
  */
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun KuroSurfaceCard(
     modifier: Modifier = Modifier,
@@ -107,16 +111,24 @@ fun KuroSurfaceCard(
     verticalArrangement: Arrangement.Vertical = Arrangement.Top,
     horizontalAlignment: Alignment.Horizontal = Alignment.Start,
     onClick: (() -> Unit)? = null,
+    onLongClick: (() -> Unit)? = null,
     content: @Composable ColumnScope.() -> Unit
 ) {
-    val interactiveMod = if (onClick != null) {
+    val haptic = LocalHapticFeedback.current
+    val interactiveMod = if (onClick != null || onLongClick != null) {
         val interactionSource = remember { MutableInteractionSource() }
         Modifier
             .kuroPressScale(interactionSource = interactionSource, pressedScale = 0.978f)
-            .clickable(
+            .combinedClickable(
                 interactionSource = interactionSource,
                 indication = ripple(),
-                onClick = onClick
+                onClick = { onClick?.invoke() },
+                onLongClick = onLongClick?.let { longCb ->
+                    {
+                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                        longCb()
+                    }
+                }
             )
     } else {
         Modifier
@@ -804,31 +816,88 @@ fun Modifier.kuroBackdropBlur(
 }
 
 /**
- * Clean horizontal swipe stepper for switching categories or sub-tabs without fighting vertical list scrolls.
+ * Tactile bounce click + long-press hold helper with automatic LongPress haptic feedback.
+ */
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+fun Modifier.kuroCombinedBounceClick(
+    pressedScale: Float = 0.965f,
+    enabled: Boolean = true,
+    onLongClick: (() -> Unit)? = null,
+    onClick: () -> Unit
+): Modifier {
+    val interactionSource = remember { MutableInteractionSource() }
+    val haptic = LocalHapticFeedback.current
+    return this
+        .kuroPressScale(interactionSource = interactionSource, pressedScale = pressedScale, enabled = enabled)
+        .combinedClickable(
+            interactionSource = interactionSource,
+            indication = ripple(),
+            enabled = enabled,
+            onClick = onClick,
+            onLongClick = onLongClick?.let { cb ->
+                {
+                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                    cb()
+                }
+            }
+        )
+}
+
+/**
+ * Deliberate horizontal swipe stepper for switching categories or sub-tabs without accidental triggers:
+ * - Density-scaled minimum swipe distance (default 96.dp, adjustable via [sensitivityMultiplier]).
+ * - Strict horizontal dominance check (|dx| > |dy| * 2.4) so vertical scrolling or slight thumb drift never fires.
  */
 fun Modifier.kuroHorizontalSwipeStepper(
     enabled: Boolean = true,
-    thresholdPx: Float = 110f,
+    thresholdDp: Dp = 96.dp,
+    sensitivityMultiplier: Float = 1.0f,
     onSwipeNext: () -> Unit,
     onSwipePrev: () -> Unit
 ): Modifier {
     if (!enabled) return this
-    return this.pointerInput(enabled, thresholdPx) {
-        var totalDrag = 0f
-        detectHorizontalDragGestures(
-            onDragStart = { totalDrag = 0f },
-            onDragEnd = {
-                if (totalDrag <= -thresholdPx) {
-                    onSwipeNext()
-                } else if (totalDrag >= thresholdPx) {
-                    onSwipePrev()
+    return this.pointerInput(enabled, thresholdDp, sensitivityMultiplier) {
+        // Higher sensitivityMultiplier (e.g. 1.5 = sensitive) lowers required distance; lower (e.g. 0.5 = strict) raises it
+        val clampedSens = sensitivityMultiplier.coerceIn(0.45f, 1.6f)
+        val requiredPx = (thresholdDp.toPx() / clampedSens).coerceAtLeast(viewConfiguration.touchSlop * 4f)
+        val lockSlopPx = viewConfiguration.touchSlop * 2.2f
+
+        awaitEachGesture {
+            val down = awaitFirstDown(requireUnconsumed = false)
+            var totalDx = 0f
+            var totalDy = 0f
+            var lockedHorizontal = false
+            var cancelledByVertical = false
+            var pointerId = down.id
+
+            while (true) {
+                val event = awaitPointerEvent()
+                val change = event.changes.firstOrNull { it.id == pointerId } ?: break
+                if (!change.pressed) {
+                    if (lockedHorizontal && !cancelledByVertical) {
+                        if (totalDx <= -requiredPx) {
+                            onSwipeNext()
+                        } else if (totalDx >= requiredPx) {
+                            onSwipePrev()
+                        }
+                    }
+                    break
                 }
-                totalDrag = 0f
-            },
-            onDragCancel = { totalDrag = 0f },
-            onHorizontalDrag = { _, dragAmount ->
-                totalDrag += dragAmount
+                val delta = change.position - change.previousPosition
+                totalDx += delta.x
+                totalDy += delta.y
+
+                if (!lockedHorizontal && !cancelledByVertical) {
+                    val absX = kotlin.math.abs(totalDx)
+                    val absY = kotlin.math.abs(totalDy)
+                    if (absY > lockSlopPx && absY > absX * 0.9f) {
+                        cancelledByVertical = true
+                    } else if (absX > lockSlopPx && absX > absY * 2.4f) {
+                        lockedHorizontal = true
+                    }
+                }
             }
-        )
+        }
     }
 }

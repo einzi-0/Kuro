@@ -8,7 +8,10 @@ import androidx.compose.runtime.Immutable
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MimeTypes
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.effect.Presentation
 import androidx.media3.transformer.Composition
+import androidx.media3.transformer.EditedMediaItem
+import androidx.media3.transformer.Effects
 import androidx.media3.transformer.ExportException
 import androidx.media3.transformer.ExportResult
 import androidx.media3.transformer.ProgressHolder
@@ -75,10 +78,8 @@ class KuroPreTranscoder(
         val cacheDir = File(context.cacheDir, "kuro_transcodes").apply { mkdirs() }
         val localOutFile = File(cacheDir, outputFileName).apply { if (exists()) delete() }
 
-        val targetVideoMime = when (profile) {
-            TranscodeProfile.HEVC_720P_3MBPS -> MimeTypes.VIDEO_H265
-            else -> MimeTypes.VIDEO_H264
-        }
+        val targetVideoMime = if (profile.isHevc) MimeTypes.VIDEO_H265 else MimeTypes.VIDEO_H264
+        val targetHeight = profile.targetHeightPx
 
         _state.value = PreTranscodeState(
             active = true,
@@ -180,7 +181,14 @@ class KuroPreTranscoder(
 
                 activeTransformer = transformer
                 val mediaItem = MediaItem.fromUri(Uri.parse(sourceUrl))
-                transformer.start(mediaItem, localOutFile.absolutePath)
+                if (targetHeight > 0) {
+                    val editedItem = EditedMediaItem.Builder(mediaItem)
+                        .setEffects(Effects(emptyList(), listOf(Presentation.createForHeight(targetHeight))))
+                        .build()
+                    transformer.start(editedItem, localOutFile.absolutePath)
+                } else {
+                    transformer.start(mediaItem, localOutFile.absolutePath)
+                }
 
                 val holder = ProgressHolder()
                 val poll = object : Runnable {

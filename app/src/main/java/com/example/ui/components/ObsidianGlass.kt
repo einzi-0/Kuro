@@ -10,9 +10,11 @@ import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
@@ -476,6 +478,7 @@ fun KuroNavigationRail(
  * - Reads `offsetX.value` and `offsetY.value` strictly inside `graphicsLayer` -> ZERO recompositions per drag pixel.
  * - Live draw-phase animated [AudioSpectrumBars] while playing.
  */
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun DismissibleMiniPlayerPill(
     title: String,
@@ -484,6 +487,7 @@ fun DismissibleMiniPlayerPill(
     onExpand: () -> Unit,
     onTogglePlayPause: () -> Unit,
     onDismiss: () -> Unit,
+    onLongClick: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val scope = rememberCoroutineScope()
@@ -491,7 +495,7 @@ fun DismissibleMiniPlayerPill(
     val scheme = MaterialTheme.colorScheme
     val offsetX = remember { Animatable(0f) }
     val offsetY = remember { Animatable(0f) }
-    val dismissThresholdPx = 200f
+    val dismissThresholdPx = 250f
 
     Surface(
         modifier = modifier
@@ -507,7 +511,7 @@ fun DismissibleMiniPlayerPill(
                 alpha = (1f - (abs(dx) / (dismissThresholdPx * 1.55f))).coerceIn(0.18f, 1f)
             }
             .pointerInput(Unit) {
-                val slop = viewConfiguration.touchSlop
+                val slop = viewConfiguration.touchSlop * 1.65f
                 awaitEachGesture {
                     awaitFirstDown(requireUnconsumed = false)
                     var lockedAxis = 0 // 0=undecided, 1=horizontal, 2=vertical
@@ -548,7 +552,7 @@ fun DismissibleMiniPlayerPill(
                                     if (abs(offsetX.value) > dismissThresholdPx) {
                                         haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                                         val target = if (offsetX.value > 0f) 960f else -960f
-                                        offsetX.animateTo(target, KuroMotion.spatialSpring())
+                                        offsetX.animateTo(target, KuroMotion.exitTween())
                                         onDismiss()
                                         offsetX.snapTo(0f)
                                     } else {
@@ -556,11 +560,11 @@ fun DismissibleMiniPlayerPill(
                                     }
                                 }
                                 2 -> {
-                                    if (offsetY.value < -56f) {
+                                    if (offsetY.value < -68f) {
                                         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                         offsetY.snapTo(0f)
                                         onExpand()
-                                    } else if (offsetY.value > 82f) {
+                                    } else if (offsetY.value > 92f) {
                                         haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                                         offsetY.snapTo(0f)
                                         onDismiss()
@@ -573,12 +577,21 @@ fun DismissibleMiniPlayerPill(
                     }
                 }
             }
+            .clip(RoundedCornerShape(20.dp))
+            .combinedClickable(
+                onClick = onExpand,
+                onLongClick = {
+                    if (onLongClick != null) {
+                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                        onLongClick()
+                    }
+                }
+            )
             .testTag("mini_player_pill"),
         shape = RoundedCornerShape(20.dp),
         color = scheme.surfaceContainerHigh,
         shadowElevation = 8.dp,
-        border = BorderStroke(0.5.dp, scheme.primary.copy(alpha = 0.22f)),
-        onClick = onExpand
+        border = BorderStroke(0.5.dp, scheme.primary.copy(alpha = 0.22f))
     ) {
         Row(
             modifier = Modifier

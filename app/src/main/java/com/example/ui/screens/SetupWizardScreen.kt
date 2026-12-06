@@ -534,7 +534,7 @@ private fun WizardWelcomeStep(
             )
             Column {
                 Text(
-                    "KURO v1.0005",
+                    "KURO v1.01-beta",
                     style = MaterialTheme.typography.labelMedium,
                     color = scheme.primary,
                     fontWeight = FontWeight.Bold

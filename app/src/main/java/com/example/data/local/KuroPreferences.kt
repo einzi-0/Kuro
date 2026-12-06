@@ -116,7 +116,14 @@ data class KuroLocalPrefs(
     val showContinueWatchingRow: Boolean = true,
     val showSeriesEpisodeBadges: Boolean = true,
     val autoEnrichAniListOnImport: Boolean = true,
-    val scanSubfoldersDepth: Int = 4
+    val scanSubfoldersDepth: Int = 4,
+    // v1.01-beta Custom Theme Colors & Deliberate Gesture Sensitivity
+    val customThemeEnabled: Boolean = false,
+    val customPrimaryArgb: Long = 0xFFCCFFEE,
+    val customSecondaryArgb: Long = 0xFF7CF2D2,
+    val customBackgroundArgb: Long = 0xFF060B0A,
+    val swipeGestureSensitivity: Float = 0.75f,
+    val playerGestureSensitivity: Float = 0.75f
 )
 
 class KuroPreferences(private val context: Context) {
@@ -184,6 +191,7 @@ class KuroPreferences(private val context: Context) {
         val PROFILE_DISPLAY_NAME = stringPreferencesKey("display_name")
         val PROFILE_BIO = stringPreferencesKey("local_profile_bio")
         val PROFILE_AVATAR_URI = stringPreferencesKey("local_profile_avatar_uri")
+        val PROFILE_AVATAR_CLOUD_URL = stringPreferencesKey("local_profile_avatar_cloud_url")
         val PROFILE_AVATAR_PRESET = intPreferencesKey("local_profile_avatar_preset")
         val PROFILE_CREATED_AT = longPreferencesKey("local_profile_created_at")
         val PROFILE_WATCH_TIME_MS = longPreferencesKey("local_profile_watch_time_ms")
@@ -245,6 +253,13 @@ class KuroPreferences(private val context: Context) {
         val SHOW_EPISODE_BADGES = booleanPreferencesKey("show_episode_badges_v5")
         val AUTO_ENRICH_ANILIST = booleanPreferencesKey("auto_enrich_anilist_v5")
         val SCAN_SUBFOLDERS_DEPTH = intPreferencesKey("scan_subfolders_depth_v5")
+        // v1.01-beta Custom Theme & Gesture Sensitivity
+        val CUSTOM_THEME_ENABLED = booleanPreferencesKey("custom_theme_enabled_v6")
+        val CUSTOM_PRIMARY_ARGB = longPreferencesKey("custom_primary_argb_v6")
+        val CUSTOM_SECONDARY_ARGB = longPreferencesKey("custom_secondary_argb_v6")
+        val CUSTOM_BACKGROUND_ARGB = longPreferencesKey("custom_background_argb_v6")
+        val SWIPE_GESTURE_SENSITIVITY = floatPreferencesKey("swipe_gesture_sensitivity_v6")
+        val PLAYER_GESTURE_SENSITIVITY = floatPreferencesKey("player_gesture_sensitivity_v6")
     }
 
     val prefsFlow: Flow<KuroLocalPrefs> = context.kuroDataStore.data.map { p ->
@@ -257,6 +272,7 @@ class KuroPreferences(private val context: Context) {
             displayName = displayName,
             bio = p[Keys.PROFILE_BIO] ?: "Watching in 120Hz Mint Obsidian",
             avatarUri = p[Keys.PROFILE_AVATAR_URI].orEmpty(),
+            avatarCloudUrl = p[Keys.PROFILE_AVATAR_CLOUD_URL].orEmpty(),
             avatarPresetId = p[Keys.PROFILE_AVATAR_PRESET] ?: 0,
             createdAtMs = p[Keys.PROFILE_CREATED_AT] ?: System.currentTimeMillis(),
             totalWatchTimeMs = p[Keys.PROFILE_WATCH_TIME_MS] ?: 0L,
@@ -380,7 +396,13 @@ class KuroPreferences(private val context: Context) {
             showContinueWatchingRow = p[Keys.SHOW_CONTINUE_ROW] ?: true,
             showSeriesEpisodeBadges = p[Keys.SHOW_EPISODE_BADGES] ?: true,
             autoEnrichAniListOnImport = p[Keys.AUTO_ENRICH_ANILIST] ?: true,
-            scanSubfoldersDepth = (p[Keys.SCAN_SUBFOLDERS_DEPTH] ?: 4).coerceIn(1, 8)
+            scanSubfoldersDepth = (p[Keys.SCAN_SUBFOLDERS_DEPTH] ?: 4).coerceIn(1, 8),
+            customThemeEnabled = p[Keys.CUSTOM_THEME_ENABLED] ?: false,
+            customPrimaryArgb = p[Keys.CUSTOM_PRIMARY_ARGB] ?: 0xFFCCFFEE,
+            customSecondaryArgb = p[Keys.CUSTOM_SECONDARY_ARGB] ?: 0xFF7CF2D2,
+            customBackgroundArgb = p[Keys.CUSTOM_BACKGROUND_ARGB] ?: 0xFF060B0A,
+            swipeGestureSensitivity = (p[Keys.SWIPE_GESTURE_SENSITIVITY] ?: 0.75f).coerceIn(0.45f, 1.4f),
+            playerGestureSensitivity = (p[Keys.PLAYER_GESTURE_SENSITIVITY] ?: 0.75f).coerceIn(0.45f, 1.4f)
         )
     }
 
@@ -647,6 +669,7 @@ class KuroPreferences(private val context: Context) {
                 "show_continue_row" -> p[Keys.SHOW_CONTINUE_ROW] = value
                 "show_episode_badges" -> p[Keys.SHOW_EPISODE_BADGES] = value
                 "auto_enrich_anilist" -> p[Keys.AUTO_ENRICH_ANILIST] = value
+                "custom_theme_enabled" -> p[Keys.CUSTOM_THEME_ENABLED] = value
             }
         }
     }
@@ -670,7 +693,29 @@ class KuroPreferences(private val context: Context) {
             when (keyName) {
                 "long_press_speed" -> p[Keys.LONG_PRESS_SPEED] = value.coerceIn(1.25f, 3.0f)
                 "default_speed" -> p[Keys.DEFAULT_SPEED] = value.coerceIn(0.5f, 2.5f)
+                "swipe_sensitivity" -> p[Keys.SWIPE_GESTURE_SENSITIVITY] = value.coerceIn(0.45f, 1.4f)
+                "player_gesture_sensitivity" -> p[Keys.PLAYER_GESTURE_SENSITIVITY] = value.coerceIn(0.45f, 1.4f)
             }
+        }
+    }
+
+    suspend fun setCustomThemeColors(
+        enabled: Boolean,
+        primaryArgb: Long? = null,
+        secondaryArgb: Long? = null,
+        backgroundArgb: Long? = null
+    ) {
+        context.kuroDataStore.edit { p ->
+            p[Keys.CUSTOM_THEME_ENABLED] = enabled
+            if (primaryArgb != null) p[Keys.CUSTOM_PRIMARY_ARGB] = primaryArgb
+            if (secondaryArgb != null) p[Keys.CUSTOM_SECONDARY_ARGB] = secondaryArgb
+            if (backgroundArgb != null) p[Keys.CUSTOM_BACKGROUND_ARGB] = backgroundArgb
+        }
+    }
+
+    suspend fun setProfileAvatarCloudUrl(cloudUrl: String) {
+        context.kuroDataStore.edit { p ->
+            p[Keys.PROFILE_AVATAR_CLOUD_URL] = cloudUrl.trim().take(2048)
         }
     }
 
@@ -709,6 +754,12 @@ class KuroPreferences(private val context: Context) {
             p.remove(Keys.NOTIFY_DOWNLOAD)
             p.remove(Keys.NOTIFY_TRANSCODE)
             p.remove(Keys.NOTIFY_TORRENT)
+            p.remove(Keys.CUSTOM_THEME_ENABLED)
+            p.remove(Keys.CUSTOM_PRIMARY_ARGB)
+            p.remove(Keys.CUSTOM_SECONDARY_ARGB)
+            p.remove(Keys.CUSTOM_BACKGROUND_ARGB)
+            p.remove(Keys.SWIPE_GESTURE_SENSITIVITY)
+            p.remove(Keys.PLAYER_GESTURE_SENSITIVITY)
         }
     }
 

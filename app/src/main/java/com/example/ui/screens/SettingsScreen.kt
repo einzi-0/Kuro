@@ -1,5 +1,6 @@
 package com.example.ui.screens
 
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
@@ -20,6 +21,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -30,6 +32,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.AutoFixHigh
 import androidx.compose.material.icons.rounded.CleaningServices
@@ -96,8 +99,12 @@ private enum class StudioTab(val label: String) {
 @Composable
 fun SettingsScreen(
     viewModel: KuroViewModel,
-    onOpenPlayer: () -> Unit
+    onOpenPlayer: () -> Unit,
+    onBack: (() -> Unit)? = null
 ) {
+    if (onBack != null) {
+        BackHandler(onBack = onBack)
+    }
     val scheme = MaterialTheme.colorScheme
     val prefs by viewModel.prefs.collectAsStateWithLifecycle()
     val storageProfiles by viewModel.storageProfiles.collectAsStateWithLifecycle()
@@ -147,33 +154,48 @@ fun SettingsScreen(
     }
 
     val measuredChrome = LocalBottomChromePadding.current
-    val bottomPadding = (if (measuredChrome > 0.dp) measuredChrome else 104.dp) + 32.dp
+    val bottomPadding = if (onBack != null) 36.dp else (if (measuredChrome > 0.dp) measuredChrome else 104.dp) + 32.dp
     val tabs = StudioTab.entries
 
     Column(
         modifier = Modifier
             .fillMaxSize()
             .statusBarsPadding()
+            .let { if (onBack != null) it.navigationBarsPadding() else it }
             .testTag("settings_screen_root")
     ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 20.dp, vertical = 12.dp),
+                .padding(horizontal = 16.dp, vertical = 12.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
-            Column {
-                Text(
-                    text = "Kuro Studio",
-                    style = MaterialTheme.typography.headlineMedium,
-                    fontWeight = FontWeight.Bold
-                )
-                Text(
-                    text = "v1.0005 • Swipe left/right across 6 studio panels",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = scheme.onSurfaceVariant
-                )
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                modifier = Modifier.weight(1f)
+            ) {
+                if (onBack != null) {
+                    IconButton(
+                        onClick = onBack,
+                        modifier = Modifier.testTag("studio_back_button")
+                    ) {
+                        Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Back to More")
+                    }
+                }
+                Column {
+                    Text(
+                        text = "Kuro Studio",
+                        style = MaterialTheme.typography.headlineMedium,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Text(
+                        text = "v1.01-beta • Swipe left/right across 6 studio panels",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = scheme.onSurfaceVariant
+                    )
+                }
             }
             KuroBadge(text = "70+ OPS")
         }
@@ -223,12 +245,12 @@ fun SettingsScreen(
                 if (prefs.reduceMotionEnabled || prefs.pageTransitionStyle == "INSTANT") {
                     fadeIn(KuroMotion.fastTween()) togetherWith fadeOut(KuroMotion.fastTween())
                 } else if (prefs.pageTransitionStyle == "FADE_ONLY") {
-                    fadeIn(KuroMotion.standardTween()) togetherWith fadeOut(KuroMotion.fastTween())
+                    fadeIn(KuroMotion.enterTween()) togetherWith fadeOut(KuroMotion.exitTween())
                 } else {
-                    (fadeIn(KuroMotion.fastTween()) +
-                        slideInHorizontally(KuroMotion.snappySpring()) { dir * it / 12 }) togetherWith
-                        (fadeOut(KuroMotion.fastTween()) +
-                            slideOutHorizontally(KuroMotion.snappySpring()) { -dir * it / 12 })
+                    (fadeIn(KuroMotion.enterTween()) +
+                        slideInHorizontally(KuroMotion.enterTween()) { dir * it / 10 }) togetherWith
+                        (fadeOut(KuroMotion.exitTween()) +
+                            slideOutHorizontally(KuroMotion.exitTween()) { -dir * it / 14 })
                 }
             },
             label = "studio_tab_transition",
@@ -236,6 +258,7 @@ fun SettingsScreen(
                 .weight(1f)
                 .kuroHorizontalSwipeStepper(
                     enabled = prefs.swipeBetweenCategoriesEnabled,
+                    sensitivityMultiplier = prefs.swipeGestureSensitivity,
                     onSwipeNext = {
                         val nextIdx = (activeTab.ordinal + 1).coerceAtMost(tabs.lastIndex)
                         activeTab = tabs[nextIdx]
@@ -712,7 +735,7 @@ fun SettingsScreen(
                         item(key = "cw_maintenance_card") {
                             KuroSurfaceCard(modifier = Modifier.fillMaxWidth(), contentPadding = PaddingValues(18.dp)) {
                                 Text("Kuro Media Studio", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold, color = scheme.primary)
-                                Text("Version 1.0005 • 120Hz Editorial Cinema & Torrent Engine", style = MaterialTheme.typography.labelLarge)
+                                Text("Version v1.01-beta • 120Hz Editorial Cinema & Torrent Engine", style = MaterialTheme.typography.labelLarge)
                                 Spacer(Modifier.height(8.dp))
                                 Text(
                                     "Local-first media suite with Google M3 player scrubber, minimalist PiP, opposite-side Volume/Brightness HUDs, swipeable 120Hz pages, Workspace folder organization, direct Torrent/Magnet server, hardware pre-transcoding, live Android notifications, ASS vector/karaoke subtitles, and E2EE Sync Vaults.",

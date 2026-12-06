@@ -3,15 +3,20 @@ package com.example.viewmodel
 import android.app.ActivityManager
 import android.content.Context
 import android.content.Intent
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.net.Uri
 import android.provider.OpenableColumns
+import androidx.documentfile.provider.DocumentFile
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import com.example.data.backup.KuroBackupManager
 import com.example.data.crypto.KuroCrypto
 import com.example.data.crypto.SyncVaultCrypto
+import com.example.data.library.BatchRenamePreviewItem
 import com.example.data.library.LibrarySeriesOrganizer
+import java.io.ByteArrayOutputStream
 import com.example.data.local.CachedMediaEntity
 import com.example.data.local.KuroDatabase
 import com.example.data.local.KuroLocalPrefs
@@ -226,6 +231,16 @@ class KuroViewModel(
     private val _isReindexingWorkspace = MutableStateFlow(false)
     val isReindexingWorkspace: StateFlow<Boolean> = _isReindexingWorkspace.asStateFlow()
 
+    private val _isContextualBarActive = MutableStateFlow(false)
+    val isContextualBarActive: StateFlow<Boolean> = _isContextualBarActive.asStateFlow()
+
+    private val _isUploadingAvatar = MutableStateFlow(false)
+    val isUploadingAvatar: StateFlow<Boolean> = _isUploadingAvatar.asStateFlow()
+
+    fun setContextualBarActive(active: Boolean) {
+        _isContextualBarActive.value = active
+    }
+
     /**
      * Recomposition-isolated root shell config: only emits when theme/wizard/display flags change.
      */
@@ -233,6 +248,10 @@ class KuroViewModel(
         .map { p ->
             KuroShellConfig(
                 themePreset = p.themePreset,
+                customThemeEnabled = p.customThemeEnabled,
+                customPrimaryArgb = p.customPrimaryArgb,
+                customSecondaryArgb = p.customSecondaryArgb,
+                customBackgroundArgb = p.customBackgroundArgb,
                 lowEndMode = p.lowEndMode,
                 audioReactiveGlow = p.audioReactiveGlow,
                 highRefreshRateEnabled = p.highRefreshRateEnabled,
@@ -241,6 +260,8 @@ class KuroViewModel(
                 pageTransitionStyle = p.pageTransitionStyle,
                 blurEffectsEnabled = p.blurEffectsEnabled,
                 swipeBetweenTabsEnabled = p.swipeBetweenTabsEnabled,
+                swipeGestureSensitivity = p.swipeGestureSensitivity,
+                playerGestureSensitivity = p.playerGestureSensitivity,
                 reduceMotionEnabled = p.reduceMotionEnabled,
                 autoEnterPipOnLeave = p.autoEnterPipOnLeave,
                 keepScreenOnInPlayer = p.keepScreenOnInPlayer,
@@ -784,7 +805,71 @@ class KuroViewModel(
     ) {
         viewModelScope.launch {
             preferences.saveLocalProfile(username, displayName, bio, avatarUri, avatarPresetId)
+            publishActiveRoomParticipantPresence()
             showToast("Profile updated (${KuroPreferences.sanitizeUsername(username)})")
+        }
+    }
+
+    /**
+     * Compresses the selected profile icon to max 512x512 JPEG and uploads it directly to the
+     * user's configured Cloudflare R2 / S3 storage profile so Watch Party viewers can see it.
+     */
+    fun uploadProfileAvatarToR2(imageUri: Uri, targetProfile: StorageProfile? = null) {
+        val profile = targetProfile
+            ?: storageProfiles.value.firstOrNull { it.isDefault && it.isConfiguredForS3 }
+            ?: storageProfiles.value.firstOrNull { it.isConfiguredForS3 }
+        if (profile == null) {
+            showToast("Configure an R2/S3 profile in Studio first to upload your icon")
+            return
+        }
+        if (_isUploadingAvatar.value) return
+        viewModelScope.launch {
+            _isUploadingAvatar.value = true
+            val result = withContext(Dispatchers.IO) {
+                runCatching {
+                    val rawBytes = appContext.contentResolver.openInputStream(imageUri)?.use { it.readBytes() }
+                        ?: error("Unable to open image")
+                    val decoded = BitmapFactory.decodeByteArray(rawBytes, 0, rawBytes.size)
+                        ?: error("Unsupported image format")
+                    val maxDim = 512
+                    val scaled = if (decoded.width > maxDim || decoded.height > maxDim) {
+                        val ratio = minOf(maxDim.toFloat() / decoded.width, maxDim.toFloat() / decoded.height)
+                        val w = (decoded.width * ratio).toInt().coerceAtLeast(1)
+                        val h = (decoded.height * ratio).toInt().coerceAtLeast(1)
+                        Bitmap.createScaledBitmap(decoded, w, h, true).also {
+                            if (it !== decoded) decoded.recycle()
+                        }
+                    } else decoded
+                    val out = ByteArrayOutputStream()
+                    scaled.compress(Bitmap.CompressFormat.JPEG, 86, out)
+                    scaled.recycle()
+                    val jpegBytes = out.toByteArray()
+                    val safeUid = currentUserId.replace(Regex("[^A-Za-z0-9_\\-]"), "").ifBlank { "viewer" }
+                    val objectKey = "avatars/$safeUid.jpg"
+                    universalS3Client.putObjectBytes(
+                        profile = profile,
+                        objectKey = objectKey,
+                        bytes = jpegBytes,
+                        contentType = "image/jpeg"
+                    ).getOrThrow()
+                }
+            }
+            _isUploadingAvatar.value = false
+            result.onSuccess { uploaded ->
+                val cur = prefs.value.profile
+                preferences.saveLocalProfile(
+                    username = cur.username,
+                    displayName = cur.displayName,
+                    bio = cur.bio,
+                    avatarUri = imageUri.toString(),
+                    avatarPresetId = cur.avatarPresetId
+                )
+                preferences.setProfileAvatarCloudUrl(uploaded.playbackUrl)
+                publishActiveRoomParticipantPresence()
+                showToast("Profile icon uploaded to ${profile.name}")
+            }.onFailure { err ->
+                showToast("Avatar upload failed: ${err.localizedMessage ?: "error"}")
+            }
         }
     }
 
@@ -1261,6 +1346,287 @@ class KuroViewModel(
         showToast("Removed from library")
     }
 
+    /**
+     * Manual entry creation — does NOT require picking a file or folder.
+     * Supports creating full series placeholders, manual episodes, or direct stream entries.
+     */
+    fun addManualLibraryEntry(
+        title: String,
+        rawFilename: String = "",
+        sourceUrl: String = "",
+        episodeNumber: Int = 0,
+        category: String = "Watching",
+        releaseGroup: String = "",
+        resolution: String = "",
+        coverUrl: String = "",
+        bannerUrl: String = "",
+        synopsis: String = "",
+        genres: List<String> = emptyList(),
+        mediaKind: MediaKind = MediaKind.VIDEO,
+        watched: Boolean = false
+    ) {
+        val cleanTitle = title.trim()
+        if (cleanTitle.isEmpty()) {
+            showToast("Enter a title first")
+            return
+        }
+        viewModelScope.launch {
+            val cleanUrl = sourceUrl.trim()
+            val inferredSourceType = when {
+                cleanUrl.startsWith("content://", ignoreCase = true) ||
+                    cleanUrl.startsWith("file://", ignoreCase = true) -> MediaSourceType.LOCAL_SAF
+                cleanUrl.startsWith("magnet:", ignoreCase = true) -> MediaSourceType.P2P_TORRENT
+                cleanUrl.startsWith("http://", ignoreCase = true) ||
+                    cleanUrl.startsWith("https://", ignoreCase = true) -> MediaSourceType.WEBDAV_HTTP
+                else -> MediaSourceType.LOCAL_SAF
+            }
+            val now = System.currentTimeMillis()
+            val itemId = "lib_${UUID.randomUUID().toString().replace("-", "").take(14)}"
+            val epFile = rawFilename.trim().ifBlank {
+                if (episodeNumber > 0) "$cleanTitle - ${episodeNumber.toString().padStart(2, '0')}" else cleanTitle
+            }
+            val entity = LocalLibraryEntity(
+                id = itemId,
+                userId = currentUserId,
+                title = cleanTitle,
+                rawFilename = epFile,
+                sourceUrl = cleanUrl,
+                sourceType = inferredSourceType.name,
+                releaseGroup = releaseGroup.trim(),
+                resolution = resolution.trim(),
+                episodeNumber = episodeNumber.coerceAtLeast(0),
+                anilistId = 0,
+                coverUrl = coverUrl.trim(),
+                bannerUrl = bannerUrl.trim(),
+                synopsis = synopsis.trim(),
+                genresCsv = genres.map { it.trim() }.filter { it.isNotEmpty() }.joinToString("|"),
+                mediaKind = mediaKind.name,
+                lastPositionMs = 0L,
+                durationMs = 0L,
+                pendingSync = false,
+                updatedAtMs = now,
+                category = category.ifBlank { "Watching" },
+                watched = watched,
+                storageProfileId = "",
+                storageObjectKey = ""
+            )
+            withContext(Dispatchers.IO) {
+                database.offlineMirrorDao().upsertLibraryItem(entity)
+                activeSyncKeys?.let { keys ->
+                    passphraseSyncRepo.pushLibraryItems(keys, listOf(entity.toDomain()))
+                }
+            }
+            showToast("Added \"$cleanTitle\" to library")
+        }
+    }
+
+    /**
+     * Complete editing of any single LibraryItem (title, filename, episode #, URL, artwork, synopsis, genres, watched).
+     */
+    fun updateLibraryItemFull(updated: LibraryItem) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val now = System.currentTimeMillis()
+            val finalItem = updated.copy(updatedAtMs = now)
+            database.offlineMirrorDao().upsertLibraryItem(finalItem.toEntity(currentUserId))
+            activeSyncKeys?.let { keys ->
+                passphraseSyncRepo.pushLibraryItems(keys, listOf(finalItem))
+            }
+            withContext(Dispatchers.Main) {
+                showToast("Saved changes to ${finalItem.title}")
+            }
+        }
+    }
+
+    /**
+     * Edits shared series metadata (title, category, release group, cover, banner, synopsis, genres)
+     * across all episodes belonging to a series shelf.
+     */
+    fun updateSeriesMetadata(
+        episodes: List<LibraryItem>,
+        newTitle: String,
+        newCategory: String,
+        newCoverUrl: String,
+        newBannerUrl: String,
+        newSynopsis: String,
+        newGenres: List<String>,
+        newReleaseGroup: String
+    ) {
+        if (episodes.isEmpty()) return
+        val cleanTitle = newTitle.trim()
+        if (cleanTitle.isEmpty()) return
+        viewModelScope.launch(Dispatchers.IO) {
+            val now = System.currentTimeMillis()
+            val updatedItems = episodes.mapNotNull { ep ->
+                val row = database.offlineMirrorDao().getLibraryItemById(ep.id) ?: return@mapNotNull null
+                val next = row.copy(
+                    title = cleanTitle,
+                    category = newCategory.ifBlank { row.category },
+                    coverUrl = newCoverUrl.trim(),
+                    bannerUrl = newBannerUrl.trim(),
+                    synopsis = newSynopsis.trim(),
+                    genresCsv = newGenres.map { it.trim() }.filter { it.isNotEmpty() }.joinToString("|"),
+                    releaseGroup = newReleaseGroup.trim().ifBlank { row.releaseGroup },
+                    updatedAtMs = now
+                )
+                database.offlineMirrorDao().upsertLibraryItem(next)
+                next.toDomain()
+            }
+            activeSyncKeys?.let { keys ->
+                if (updatedItems.isNotEmpty()) {
+                    passphraseSyncRepo.pushLibraryItems(keys, updatedItems)
+                }
+            }
+            withContext(Dispatchers.Main) {
+                showToast("Updated series \"$cleanTitle\" (${updatedItems.size} entries)")
+            }
+        }
+    }
+
+    /**
+     * Applies a Batch Renamer preview list to Room metadata and optionally renames underlying
+     * SAF Workspace files using `DocumentFile.renameTo`.
+     */
+    fun applyBatchRename(
+        previews: List<BatchRenamePreviewItem>,
+        alsoRenameWorkspaceFiles: Boolean
+    ) {
+        val changed = previews.filter { it.changed }
+        if (changed.isEmpty()) {
+            showToast("No items changed")
+            return
+        }
+        viewModelScope.launch(Dispatchers.IO) {
+            val now = System.currentTimeMillis()
+            var renamedMetadataCount = 0
+            var renamedFileCount = 0
+            val syncedList = mutableListOf<LibraryItem>()
+
+            changed.forEach { entry ->
+                val row = database.offlineMirrorDao().getLibraryItemById(entry.item.id) ?: return@forEach
+                var nextSourceUrl = row.sourceUrl
+                if (alsoRenameWorkspaceFiles && row.sourceUrl.startsWith("content://", ignoreCase = true)) {
+                    runCatching {
+                        val doc = DocumentFile.fromSingleUri(appContext, Uri.parse(row.sourceUrl))
+                        if (doc != null && doc.canWrite() && doc.renameTo(entry.newFilename)) {
+                            renamedFileCount++
+                            nextSourceUrl = doc.uri.toString()
+                        }
+                    }
+                }
+                val updatedRow = row.copy(
+                    rawFilename = entry.newFilename,
+                    title = entry.newTitle.ifBlank { row.title },
+                    episodeNumber = entry.newEpisodeNumber,
+                    sourceUrl = nextSourceUrl,
+                    updatedAtMs = now
+                )
+                database.offlineMirrorDao().upsertLibraryItem(updatedRow)
+                syncedList.add(updatedRow.toDomain())
+                renamedMetadataCount++
+            }
+            activeSyncKeys?.let { keys ->
+                if (syncedList.isNotEmpty()) passphraseSyncRepo.pushLibraryItems(keys, syncedList)
+            }
+            val msg = if (alsoRenameWorkspaceFiles && renamedFileCount > 0) {
+                "Renamed $renamedMetadataCount entries ($renamedFileCount files on disk)"
+            } else {
+                "Batch renamed $renamedMetadataCount entries"
+            }
+            withContext(Dispatchers.Main) { showToast(msg) }
+        }
+    }
+
+    /**
+     * Multi-option Removal Engine for Hold Contextual Action Mode:
+     * - LIBRARY_ONLY: removes database metadata entries only
+     * - LIBRARY_AND_VAULT: also purges encrypted KRV2 offline cache
+     * - LIBRARY_AND_SOURCE: also attempts deleting the underlying SAF/local file OR R2/S3 cloud object
+     */
+    fun removeLibraryItems(items: List<LibraryItem>, scope: MediaRemovalScope) {
+        if (items.isEmpty()) return
+        viewModelScope.launch(Dispatchers.IO) {
+            var removedVault = 0
+            var removedSource = 0
+            val profilesById = storageProfiles.value.associateBy { it.id }
+
+            items.forEach { item ->
+                database.offlineMirrorDao().deleteLibraryItem(item.id)
+                activeSyncKeys?.let { keys ->
+                    passphraseSyncRepo.pushLibraryTombstone(keys, item.id)
+                }
+
+                if (scope == MediaRemovalScope.LIBRARY_AND_VAULT || scope == MediaRemovalScope.LIBRARY_AND_SOURCE) {
+                    val hasVault = vaultItems.value.any { it.itemId == item.id }
+                    if (hasVault) {
+                        runCatching {
+                            vaultRepository.cancelBackgroundDownload(item.id)
+                            vaultRepository.removeVaultItem(item.id)
+                        }
+                        removedVault++
+                    }
+                }
+
+                if (scope == MediaRemovalScope.LIBRARY_AND_SOURCE) {
+                    val url = item.sourceUrl.trim()
+                    when {
+                        url.startsWith("content://", ignoreCase = true) -> {
+                            runCatching {
+                                val doc = DocumentFile.fromSingleUri(appContext, Uri.parse(url))
+                                if (doc != null && doc.delete()) removedSource++
+                            }
+                        }
+                        url.startsWith("file://", ignoreCase = true) -> {
+                            runCatching {
+                                val path = Uri.parse(url).path
+                                if (!path.isNullOrBlank() && File(path).delete()) removedSource++
+                            }
+                        }
+                        item.storageProfileId.isNotBlank() && item.storageObjectKey.isNotBlank() -> {
+                            val sp = profilesById[item.storageProfileId]
+                            if (sp != null && sp.isConfiguredForS3) {
+                                val delRes = universalS3Client.deleteObject(sp, item.storageObjectKey)
+                                if (delRes.isSuccess) removedSource++
+                            }
+                        }
+                    }
+                }
+            }
+
+            val summary = when (scope) {
+                MediaRemovalScope.LIBRARY_ONLY -> "Removed ${items.size} ${if (items.size == 1) "item" else "items"} from library"
+                MediaRemovalScope.LIBRARY_AND_VAULT -> "Removed ${items.size} from library & $removedVault vault cache"
+                MediaRemovalScope.LIBRARY_AND_SOURCE -> "Removed ${items.size} from library ($removedSource source deleted)"
+            }
+            withContext(Dispatchers.Main) { showToast(summary) }
+        }
+    }
+
+    fun setItemsWatched(items: List<LibraryItem>, watched: Boolean) {
+        if (items.isEmpty()) return
+        viewModelScope.launch(Dispatchers.IO) {
+            val now = System.currentTimeMillis()
+            items.forEach { item ->
+                database.offlineMirrorDao().setWatched(item.id, watched, now)
+                activeSyncKeys?.let { keys ->
+                    passphraseSyncRepo.pushProgress(
+                        keys = keys,
+                        record = SyncVaultCrypto.SyncProgressRecord(
+                            mediaId = item.id,
+                            title = item.title,
+                            positionMs = if (watched && item.durationMs > 0L) item.durationMs else item.lastPositionMs,
+                            durationMs = item.durationMs,
+                            completed = watched,
+                            updatedAtMs = now
+                        )
+                    )
+                }
+            }
+            withContext(Dispatchers.Main) {
+                showToast(if (watched) "Marked ${items.size} watched" else "Marked ${items.size} unwatched")
+            }
+        }
+    }
+
     fun toggleEpisodeWatched(item: LibraryItem) {
         viewModelScope.launch(Dispatchers.IO) {
             val now = System.currentTimeMillis()
@@ -1343,6 +1709,17 @@ class KuroViewModel(
             )
         }
         showToast("Created category \"$clean\"")
+    }
+
+    fun deleteCustomCategory(name: String) {
+        if (name in DEFAULT_CATEGORIES) {
+            showToast("Default categories cannot be deleted")
+            return
+        }
+        viewModelScope.launch(Dispatchers.IO) {
+            database.categoryDao().deleteByName(name)
+        }
+        showToast("Removed category \"$name\"")
     }
 
     fun createPlaylist(name: String, description: String, itemIds: List<String>) {
@@ -2310,6 +2687,14 @@ class KuroViewModel(
     fun setPreTranscodeTargetProfile(profile: TranscodeProfile) = viewModelScope.launch {
         preferences.setPreTranscodeTargetProfile(profile)
     }
+    fun setCustomThemeColors(
+        enabled: Boolean,
+        primaryArgb: Long? = null,
+        secondaryArgb: Long? = null,
+        backgroundArgb: Long? = null
+    ) = viewModelScope.launch {
+        preferences.setCustomThemeColors(enabled, primaryArgb, secondaryArgb, backgroundArgb)
+    }
     fun resetStudioPreferencesToDefaults() = viewModelScope.launch {
         preferences.resetStudioPreferencesToDefaults()
         showToast("Reset Studio preferences to defaults")
@@ -2481,12 +2866,17 @@ class KuroViewModel(
         lastLoadedRoomMediaKey = ""
         seenReactionIds.clear()
 
+        var publishedInitialPresence = false
         roomObserverJob = viewModelScope.launch {
             firestoreRepo.observeRoom(roomCode)
                 .catch { err -> showToast("Room sync paused: ${err.localizedMessage ?: "network"}") }
                 .collect { room ->
                     _activeRoom.value = room
                     if (room != null) {
+                        if (!publishedInitialPresence) {
+                            publishedInitialPresence = true
+                            publishActiveRoomParticipantPresence(room)
+                        }
                         handleIncomingRoomSnapshot(room)
                     }
                 }
@@ -2960,6 +3350,7 @@ class KuroViewModel(
         )
         _directMatchEvaluation.value = eval
         viewModelScope.launch {
+            val localProfile = prefs.value.profile
             firestoreRepo.upsertRoomParticipant(
                 roomCode = room.roomCode,
                 displayName = activeDisplayLabel(),
@@ -2971,8 +3362,46 @@ class KuroViewModel(
                 matchStatus = eval.status,
                 syncStatus = _syncHealthStatus.value,
                 driftMs = _currentDriftMs.value,
-                memberUids = room.memberUids
+                memberUids = room.memberUids,
+                avatarUrl = localProfile.avatarCloudUrl,
+                avatarPresetId = localProfile.avatarPresetId
             )
+        }
+    }
+
+    fun publishActiveRoomParticipantPresence(roomOverride: WatchRoom? = null) {
+        val room = roomOverride ?: _activeRoom.value ?: return
+        val localFp = _localDirectFingerprint.value
+        val localProfile = prefs.value.profile
+        viewModelScope.launch {
+            firestoreRepo.upsertRoomParticipant(
+                roomCode = room.roomCode,
+                displayName = activeDisplayLabel(),
+                isHost = isCurrentUserRoomHost(room),
+                fileFingerprint = localFp?.fingerprintHash.orEmpty(),
+                fileSizeBytes = localFp?.fileSizeBytes ?: 0L,
+                fileDurationMs = localFp?.durationMs ?: 0L,
+                fileLabel = localFp?.displayName.orEmpty(),
+                matchStatus = _directMatchEvaluation.value.status,
+                syncStatus = _syncHealthStatus.value,
+                driftMs = _currentDriftMs.value,
+                memberUids = room.memberUids,
+                avatarUrl = localProfile.avatarCloudUrl,
+                avatarPresetId = localProfile.avatarPresetId
+            )
+        }
+    }
+
+    fun transferRoomHost(targetUid: String, targetName: String) {
+        val room = _activeRoom.value ?: return
+        if (!isCurrentUserRoomHost(room)) {
+            showToast("Only the current host can transfer host control")
+            return
+        }
+        viewModelScope.launch {
+            firestoreRepo.transferRoomHost(room.roomCode, targetUid, targetName)
+                .onSuccess { showToast("Transferred host control to $targetName") }
+                .onFailure { err -> showToast("Host transfer failed: ${err.localizedMessage ?: "error"}") }
         }
     }
 
@@ -3284,9 +3713,19 @@ private fun CloudPlaylist.toEntity(ownerId: String) = LocalPlaylistEntity(
     updatedAtMs = System.currentTimeMillis()
 )
 
+enum class MediaRemovalScope {
+    LIBRARY_ONLY,
+    LIBRARY_AND_VAULT,
+    LIBRARY_AND_SOURCE
+}
+
 @Immutable
 data class KuroShellConfig(
     val themePreset: KuroThemePreset = KuroThemePreset.MINT_OBSIDIAN,
+    val customThemeEnabled: Boolean = false,
+    val customPrimaryArgb: Long = 0xFFB8F0D8L,
+    val customSecondaryArgb: Long = 0xFF7AD9B8L,
+    val customBackgroundArgb: Long = 0xFF0A0D0CL,
     val lowEndMode: Boolean = false,
     val audioReactiveGlow: Boolean = true,
     val highRefreshRateEnabled: Boolean = true,
@@ -3295,6 +3734,8 @@ data class KuroShellConfig(
     val pageTransitionStyle: String = "SLIDE_FADE",
     val blurEffectsEnabled: Boolean = true,
     val swipeBetweenTabsEnabled: Boolean = true,
+    val swipeGestureSensitivity: Float = 0.75f,
+    val playerGestureSensitivity: Float = 0.75f,
     val reduceMotionEnabled: Boolean = false,
     val autoEnterPipOnLeave: Boolean = true,
     val keepScreenOnInPlayer: Boolean = true,

@@ -169,6 +169,7 @@ fun PlayerScreen(
     horizontalSeekGestureEnabled: Boolean = true,
     pinchToZoomGestureEnabled: Boolean = true,
     swipeDownToMinimizeEnabled: Boolean = true,
+    gestureSensitivity: Float = 0.75f,
     controlsAutoHideSeconds: Int = 4,
     showRemainingTime: Boolean = false,
     showFilmstripPreviewOnScrub: Boolean = true,
@@ -516,12 +517,12 @@ fun PlayerScreen(
                                     if (isScreenLocked || !pinchToZoomGestureEnabled) return@detectTransformGestures
                                     if (zoom != 1f) {
                                         zoomAccum *= zoom
-                                        if (!zoomTriggered && zoomAccum > 1.24f) {
+                                        if (!zoomTriggered && zoomAccum > 1.28f) {
                                             zoomTriggered = true
                                             if (hapticsEnabled) haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                                             onSelectAspectMode(VideoAspectMode.FILL_CROP)
                                             gestureHudLabel = "Fill Crop (Pinch)"
-                                        } else if (!zoomTriggered && zoomAccum < 0.80f) {
+                                        } else if (!zoomTriggered && zoomAccum < 0.76f) {
                                             zoomTriggered = true
                                             if (hapticsEnabled) haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                                             onSelectAspectMode(VideoAspectMode.ORIGINAL_FIT)
@@ -587,22 +588,33 @@ fun PlayerScreen(
                                 brightnessGestureEnabled,
                                 volumeGestureEnabled,
                                 horizontalSeekGestureEnabled,
-                                swipeDownToMinimizeEnabled
+                                swipeDownToMinimizeEnabled,
+                                gestureSensitivity
                             ) {
-                                var dragMode = 0 // 0=none, 1=brightness(left->right HUD), 2=volume(right->left HUD), 3=seek, 4=portrait_minimize
+                                val sens = gestureSensitivity.coerceIn(0.45f, 1.45f)
+                                val intentSlopPx = (viewConfiguration.touchSlop * (2.0f / sens)).coerceAtLeast(24f)
+                                var candidateMode = 0 // 0=none, 1=brightness(left->right HUD), 2=volume(right->left HUD), 3=seek, 4=portrait_minimize
+                                var lockedMode = 0
+                                var totalDragX = 0f
+                                var totalDragY = 0f
                                 var accumulatedSeekMs = 0L
                                 var accumulatedDownY = 0f
                                 var volumeFraction = 0.5f
                                 var brightnessFraction = 0.5f
                                 detectDragGestures(
                                     onDragStart = { start ->
+                                        totalDragX = 0f
+                                        totalDragY = 0f
+                                        lockedMode = 0
+                                        accumulatedSeekMs = 0L
+                                        accumulatedDownY = 0f
                                         if (isScreenLocked ||
                                             start.x < edgeDeadzonePx || start.x > viewportW - edgeDeadzonePx ||
                                             start.y < edgeDeadzonePx || start.y > viewportH - edgeDeadzonePx
                                         ) {
-                                            dragMode = 0
+                                            candidateMode = 0
                                         } else {
-                                            dragMode = when {
+                                            candidateMode = when {
                                                 !isLandscape && swipeDownToMinimizeEnabled &&
                                                     start.x in (viewportW * 0.36f)..(viewportW * 0.64f) -> 4
                                                 start.x < viewportW * 0.5f && brightnessGestureEnabled -> {
@@ -621,24 +633,32 @@ fun PlayerScreen(
                                                 horizontalSeekGestureEnabled -> 3
                                                 else -> 0
                                             }
-                                            accumulatedSeekMs = 0L
-                                            accumulatedDownY = 0f
                                         }
                                     },
                                     onDrag = { change, dragAmount ->
-                                        if (isScreenLocked || dragMode == 0) return@detectDragGestures
-                                        change.consume()
-                                        if (horizontalSeekGestureEnabled && abs(dragAmount.x) > abs(dragAmount.y) * 1.45f && dragMode != 3) {
-                                            dragMode = 3
-                                            activeSideSliderKind = null
+                                        if (isScreenLocked || candidateMode == 0) return@detectDragGestures
+                                        totalDragX += dragAmount.x
+                                        totalDragY += dragAmount.y
+                                        if (lockedMode == 0) {
+                                            val absX = abs(totalDragX)
+                                            val absY = abs(totalDragY)
+                                            if (absX < intentSlopPx && absY < intentSlopPx) return@detectDragGestures
+                                            lockedMode = if (horizontalSeekGestureEnabled && absX > absY * 1.8f) {
+                                                3
+                                            } else if (absY > absX * 1.4f) {
+                                                candidateMode
+                                            } else {
+                                                return@detectDragGestures
+                                            }
                                         }
-                                        when (dragMode) {
+                                        change.consume()
+                                        when (lockedMode) {
                                             1 -> {
-                                                // LEFT-SIDE DRAG -> Brightness, displays vertical slider on OPPOSITE (RIGHT) side!
+                                                // LEFT-SIDE DRAG -> Brightness, displays vertical slider on OPPOSITE (RIGHT) side
                                                 val win = activity?.window
                                                 if (win != null) {
                                                     val lp = win.attributes
-                                                    brightnessFraction = (brightnessFraction - dragAmount.y / (viewportH * 0.65f)).coerceIn(0.02f, 1f)
+                                                    brightnessFraction = (brightnessFraction - (dragAmount.y * sens) / (viewportH * 0.72f)).coerceIn(0.02f, 1f)
                                                     lp.screenBrightness = brightnessFraction
                                                     win.attributes = lp
                                                     activeSideSliderKind = "BRIGHTNESS"
@@ -647,10 +667,10 @@ fun PlayerScreen(
                                                 }
                                             }
                                             2 -> {
-                                                // RIGHT-SIDE DRAG -> Volume, displays vertical slider on OPPOSITE (LEFT) side!
+                                                // RIGHT-SIDE DRAG -> Volume, displays vertical slider on OPPOSITE (LEFT) side
                                                 audioManager?.let { am ->
                                                     val maxV = am.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
-                                                    volumeFraction = (volumeFraction - dragAmount.y / (viewportH * 0.65f)).coerceIn(0f, 1f)
+                                                    volumeFraction = (volumeFraction - (dragAmount.y * sens) / (viewportH * 0.72f)).coerceIn(0f, 1f)
                                                     val targetVol = (volumeFraction * maxV).toInt().coerceIn(0, maxV)
                                                     if (targetVol != am.getStreamVolume(AudioManager.STREAM_MUSIC)) {
                                                         am.setStreamVolume(AudioManager.STREAM_MUSIC, targetVol, 0)
@@ -661,26 +681,27 @@ fun PlayerScreen(
                                                 }
                                             }
                                             3 -> {
-                                                accumulatedSeekMs += (dragAmount.x * 65f).toLong()
+                                                accumulatedSeekMs += (dragAmount.x * 58f * sens).toLong()
                                                 val sec = accumulatedSeekMs / 1000L
                                                 gestureHudLabel = if (sec >= 0) "+${sec}s" else "${sec}s"
                                             }
                                             4 -> {
                                                 accumulatedDownY += dragAmount.y
-                                                if (accumulatedDownY > 70f) {
+                                                if (accumulatedDownY > (90f / sens)) {
                                                     gestureHudLabel = "Release to Minimize ↓"
                                                 }
                                             }
                                         }
                                     },
                                     onDragEnd = {
-                                        if (dragMode == 3 && abs(accumulatedSeekMs) >= 1_000L) {
+                                        if (lockedMode == 3 && abs(accumulatedSeekMs) >= 1_000L) {
                                             onSeekBy(accumulatedSeekMs)
-                                        } else if (dragMode == 4 && accumulatedDownY > 200f) {
+                                        } else if (lockedMode == 4 && accumulatedDownY > (220f / sens)) {
                                             if (hapticsEnabled) haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                             onBack()
                                         }
-                                        dragMode = 0
+                                        candidateMode = 0
+                                        lockedMode = 0
                                         accumulatedSeekMs = 0L
                                         accumulatedDownY = 0f
                                     }

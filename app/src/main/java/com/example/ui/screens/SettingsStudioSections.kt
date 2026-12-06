@@ -1,6 +1,11 @@
 package com.example.ui.screens
 
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -19,6 +24,8 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Hub
+import androidx.compose.material.icons.rounded.Palette
+import androidx.compose.material.icons.rounded.RestartAlt
 import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.FilterChip
@@ -30,12 +37,15 @@ import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.data.local.KuroLocalPrefs
 import com.example.data.model.AudioEqPreset
@@ -462,6 +472,30 @@ internal fun LazyListScope.gesturesAndPipTabItems(
                     viewModel.setFloatSetting("long_press_speed", snapped)
                 }
             )
+            val navSensLabel = when {
+                prefs.swipeGestureSensitivity <= 0.62f -> "Strict (${(prefs.swipeGestureSensitivity * 100).roundToInt()}%)"
+                prefs.swipeGestureSensitivity <= 0.92f -> "Balanced (${(prefs.swipeGestureSensitivity * 100).roundToInt()}%)"
+                else -> "Light (${(prefs.swipeGestureSensitivity * 100).roundToInt()}%)"
+            }
+            SettingsSliderItem(
+                label = "Navigation Swipe Sensitivity",
+                valueText = navSensLabel,
+                value = prefs.swipeGestureSensitivity,
+                valueRange = 0.45f..1.40f,
+                onValueChange = { viewModel.setFloatSetting("swipe_sensitivity", it) }
+            )
+            val theaterSensLabel = when {
+                prefs.playerGestureSensitivity <= 0.62f -> "Deliberate (${(prefs.playerGestureSensitivity * 100).roundToInt()}%)"
+                prefs.playerGestureSensitivity <= 0.92f -> "Balanced (${(prefs.playerGestureSensitivity * 100).roundToInt()}%)"
+                else -> "Responsive (${(prefs.playerGestureSensitivity * 100).roundToInt()}%)"
+            }
+            SettingsSliderItem(
+                label = "Theater Drag Gesture Sensitivity",
+                valueText = theaterSensLabel,
+                value = prefs.playerGestureSensitivity,
+                valueRange = 0.45f..1.40f,
+                onValueChange = { viewModel.setFloatSetting("player_gesture_sensitivity", it) }
+            )
         }
     }
 
@@ -488,7 +522,7 @@ internal fun LazyListScope.gesturesAndPipTabItems(
             )
             SettingsSwitchCard(
                 title = "Swipe Between Bottom Pages",
-                subtitle = "Swipe left/right across Library, Parties, Vault, Profile & Studio via 120Hz pager",
+                subtitle = "Swipe left/right across Library, Party & More via 120Hz pager",
                 checked = prefs.swipeBetweenTabsEnabled,
                 onCheckedChange = { viewModel.setBooleanSetting("swipe_tabs", it) }
             )
@@ -616,45 +650,279 @@ internal fun LazyListScope.displayAndMotionTabItems(
         }
     }
 
-    item(key = "presets_heading") {
-        SettingsSectionHeading(
-            title = "Theme Presets (OLED & Non-OLED LCD)",
-            subtitle = "Choose your obsidian dark or LCD slate visual palette"
-        )
-    }
-
-    items(KuroThemePreset.entries, key = { "preset_${it.name}" }) { preset ->
-        val selected = prefs.themePreset == preset
+    item(key = "custom_theme_colors_card") {
         val scheme = MaterialTheme.colorScheme
-        Surface(
-            shape = RoundedCornerShape(18.dp),
-            color = if (selected) scheme.primaryContainer else scheme.surfaceContainerLow,
+        val primarySwatches = listOf(
+            0xFFCCFFEEUL.toLong() to "Mint",
+            0xFF7DF9FFUL.toLong() to "Cyan",
+            0xFFFF7EB6UL.toLong() to "Sakura",
+            0xFFFFB74DUL.toLong() to "Amber",
+            0xFFC4B5FDUL.toLong() to "Violet",
+            0xFFFF5252UL.toLong() to "Crimson",
+            0xFF60A5FAUL.toLong() to "Cobalt",
+            0xFF34D399UL.toLong() to "Emerald",
+            0xFFEAB308UL.toLong() to "Gold",
+            0xFFF472B6UL.toLong() to "Rose"
+        )
+        val secondarySwatches = listOf(
+            0xFF7AE5B8UL.toLong() to "Jade",
+            0xFF38BDF8UL.toLong() to "Sky",
+            0xFFF59E0BUL.toLong() to "Honey",
+            0xFFA78BFAUL.toLong() to "Iris",
+            0xFFFB7185UL.toLong() to "Coral",
+            0xFF4ADE80UL.toLong() to "Lime",
+            0xFF2DD4BFUL.toLong() to "Teal",
+            0xFFE2E8F0UL.toLong() to "Silver"
+        )
+        val backgroundSwatches = listOf(
+            0xFF000000UL.toLong() to "Pure OLED",
+            0xFF050A08UL.toLong() to "Mint Void",
+            0xFF0B0E14UL.toLong() to "Deep Navy",
+            0xFF121016UL.toLong() to "Obsidian Plum",
+            0xFF1A1E24UL.toLong() to "LCD Slate",
+            0xFF161311UL.toLong() to "Espresso",
+            0xFFFAF6F0UL.toLong() to "Warm Paper",
+            0xFFF8FAFCUL.toLong() to "Daylight"
+        )
+        KuroSurfaceCard(
             modifier = Modifier
                 .fillMaxWidth()
-                .kuroBounceClick(pressedScale = 0.98f) { viewModel.setThemePreset(preset) }
-                .testTag("theme_preset_${preset.name.lowercase()}")
+                .testTag("custom_theme_color_card")
         ) {
             Row(
-                modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
+                modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        preset.label,
-                        style = MaterialTheme.typography.titleSmall,
-                        color = if (selected) scheme.onPrimaryContainer else scheme.onSurface,
-                        fontWeight = FontWeight.Bold
-                    )
-                    Text(
-                        preset.subtitle,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = scheme.onSurfaceVariant
-                    )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Icon(Icons.Rounded.Palette, null, tint = scheme.primary)
+                    Column {
+                        Text("Custom Theme Colors", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                        Text(
+                            "Override primary accent, secondary & background on any preset",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = scheme.onSurfaceVariant
+                        )
+                    }
                 }
-                if (selected) {
-                    Icon(Icons.Rounded.CheckCircle, contentDescription = "Selected", tint = scheme.primary)
+                Switch(
+                    checked = prefs.customThemeEnabled,
+                    onCheckedChange = { enabled ->
+                        viewModel.setCustomThemeColors(
+                            enabled = enabled,
+                            primaryArgb = prefs.customPrimaryArgb,
+                            secondaryArgb = prefs.customSecondaryArgb,
+                            backgroundArgb = prefs.customBackgroundArgb
+                        )
+                    },
+                    modifier = Modifier.testTag("custom_theme_enabled_switch")
+                )
+            }
+            if (prefs.customThemeEnabled) {
+                Spacer(Modifier.height(12.dp))
+                Text("Primary Accent", style = MaterialTheme.typography.labelMedium, color = scheme.primary)
+                Spacer(Modifier.height(6.dp))
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    primarySwatches.forEach { (argb, name) ->
+                        val active = prefs.customPrimaryArgb == argb
+                        Box(
+                            modifier = Modifier
+                                .size(34.dp)
+                                .clip(CircleShape)
+                                .background(Color(argb.toInt()))
+                                .border(
+                                    width = if (active) 3.dp else 1.dp,
+                                    color = if (active) scheme.onSurface else scheme.outlineVariant,
+                                    shape = CircleShape
+                                )
+                                .clickable {
+                                    viewModel.setCustomThemeColors(
+                                        enabled = true,
+                                        primaryArgb = argb,
+                                        secondaryArgb = prefs.customSecondaryArgb,
+                                        backgroundArgb = prefs.customBackgroundArgb
+                                    )
+                                }
+                                .testTag("custom_primary_${name.lowercase()}")
+                        )
+                    }
                 }
+                Spacer(Modifier.height(12.dp))
+                Text("Secondary Highlight", style = MaterialTheme.typography.labelMedium, color = scheme.primary)
+                Spacer(Modifier.height(6.dp))
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    secondarySwatches.forEach { (argb, name) ->
+                        val active = prefs.customSecondaryArgb == argb
+                        Box(
+                            modifier = Modifier
+                                .size(30.dp)
+                                .clip(CircleShape)
+                                .background(Color(argb.toInt()))
+                                .border(
+                                    width = if (active) 3.dp else 1.dp,
+                                    color = if (active) scheme.onSurface else scheme.outlineVariant,
+                                    shape = CircleShape
+                                )
+                                .clickable {
+                                    viewModel.setCustomThemeColors(
+                                        enabled = true,
+                                        primaryArgb = prefs.customPrimaryArgb,
+                                        secondaryArgb = argb,
+                                        backgroundArgb = prefs.customBackgroundArgb
+                                    )
+                                }
+                                .testTag("custom_secondary_${name.lowercase()}")
+                        )
+                    }
+                }
+                Spacer(Modifier.height(12.dp))
+                Text("Canvas Background", style = MaterialTheme.typography.labelMedium, color = scheme.primary)
+                Spacer(Modifier.height(6.dp))
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    backgroundSwatches.forEach { (argb, name) ->
+                        val active = prefs.customBackgroundArgb == argb
+                        Box(
+                            modifier = Modifier
+                                .size(34.dp)
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(Color(argb.toInt()))
+                                .border(
+                                    width = if (active) 3.dp else 1.dp,
+                                    color = if (active) scheme.primary else scheme.outlineVariant,
+                                    shape = RoundedCornerShape(10.dp)
+                                )
+                                .clickable {
+                                    viewModel.setCustomThemeColors(
+                                        enabled = true,
+                                        primaryArgb = prefs.customPrimaryArgb,
+                                        secondaryArgb = prefs.customSecondaryArgb,
+                                        backgroundArgb = argb
+                                    )
+                                }
+                                .testTag("custom_bg_${name.lowercase().replace(" ", "_")}")
+                        )
+                    }
+                }
+                Spacer(Modifier.height(8.dp))
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                    TextButton(
+                        onClick = {
+                            viewModel.setCustomThemeColors(
+                                enabled = false,
+                                primaryArgb = 0xFFCCFFEEUL.toLong(),
+                                secondaryArgb = 0xFF7AE5B8UL.toLong(),
+                                backgroundArgb = 0xFF000000UL.toLong()
+                            )
+                        }
+                    ) {
+                        Icon(Icons.Rounded.RestartAlt, null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("Reset to Mint Obsidian")
+                    }
+                }
+            }
+        }
+    }
+
+    item(key = "presets_heading") {
+        SettingsSectionHeading(
+            title = "24 Curated Theme Presets",
+            subtitle = "Mint Obsidian is default • OLED dark, cinematic neon, retro LCD & light themes"
+        )
+    }
+
+    val presetRows = KuroThemePreset.entries.chunked(2)
+    items(presetRows, key = { row -> "preset_row_${row.first().name}" }) { rowPresets ->
+        val scheme = MaterialTheme.colorScheme
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            rowPresets.forEach { preset ->
+                val selected = prefs.themePreset == preset && !prefs.customThemeEnabled
+                val previewSurface = Color(preset.previewSurfaceArgb.toInt())
+                val previewAccent = Color(preset.previewAccentArgb.toInt())
+                val previewOnSurface = if (preset.isLight) Color(0xFF14181F) else Color(0xFFF3F6F9)
+                Surface(
+                    shape = RoundedCornerShape(18.dp),
+                    color = previewSurface,
+                    border = BorderStroke(
+                        width = if (selected) 2.dp else 1.dp,
+                        color = if (selected) previewAccent else scheme.outlineVariant.copy(alpha = 0.35f)
+                    ),
+                    modifier = Modifier
+                        .weight(1f)
+                        .kuroBounceClick(pressedScale = 0.96f) {
+                            if (prefs.customThemeEnabled) {
+                                viewModel.setCustomThemeColors(
+                                    enabled = false,
+                                    primaryArgb = prefs.customPrimaryArgb,
+                                    secondaryArgb = prefs.customSecondaryArgb,
+                                    backgroundArgb = prefs.customBackgroundArgb
+                                )
+                            }
+                            viewModel.setThemePreset(preset)
+                        }
+                        .testTag("theme_preset_${preset.name.lowercase()}")
+                ) {
+                    Column(
+                        modifier = Modifier.padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(24.dp)
+                                    .clip(CircleShape)
+                                    .background(previewAccent)
+                                    .border(1.dp, previewOnSurface.copy(alpha = 0.25f), CircleShape)
+                            )
+                            if (selected) {
+                                Icon(
+                                    Icons.Rounded.CheckCircle,
+                                    contentDescription = "Selected",
+                                    tint = previewAccent,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            } else if (preset == KuroThemePreset.MINT_OBSIDIAN) {
+                                KuroBadge(text = "DEFAULT")
+                            } else if (preset.isLight) {
+                                Text(
+                                    "LIGHT",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = previewOnSurface.copy(alpha = 0.65f),
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
+                        }
+                        Text(
+                            text = preset.label,
+                            style = MaterialTheme.typography.labelLarge,
+                            color = previewOnSurface,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            text = preset.subtitle,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = previewOnSurface.copy(alpha = 0.72f),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+            }
+            if (rowPresets.size == 1) {
+                Spacer(Modifier.weight(1f))
             }
         }
     }
@@ -823,6 +1091,8 @@ internal fun LazyListScope.torrentAndTranscodeTabItems(
 
     item(key = "tt_transcode_controls") {
         val targetProfiles = listOf(
+            TranscodeProfile.H264_1080P_8MBPS,
+            TranscodeProfile.HEVC_1080P_5MBPS,
             TranscodeProfile.H264_720P_4MBPS,
             TranscodeProfile.HEVC_720P_3MBPS,
             TranscodeProfile.H264_480P_2MBPS

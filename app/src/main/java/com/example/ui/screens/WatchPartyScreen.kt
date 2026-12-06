@@ -7,7 +7,8 @@ import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
-import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -41,12 +42,16 @@ import androidx.compose.material.icons.rounded.HeadsetOff
 import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.MicOff
 import androidx.compose.material.icons.rounded.Pause
+import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.QrCode2
+import androidx.compose.material.icons.rounded.QrCodeScanner
 import androidx.compose.material.icons.rounded.Radar
 import androidx.compose.material.icons.rounded.Router
 import androidx.compose.material.icons.rounded.Share
+import androidx.compose.material.icons.rounded.Star
 import androidx.compose.material.icons.rounded.Stop
+import androidx.compose.material.icons.rounded.Subtitles
 import androidx.compose.material.icons.rounded.Sync
 import androidx.compose.material.icons.rounded.ThumbUp
 import androidx.compose.material.icons.rounded.Timer
@@ -72,25 +77,34 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.data.model.DanmakuMode
+import com.example.data.model.DecryptedChatMessage
 import com.example.data.model.DiscoveredLanRoom
 import com.example.data.model.LanServerStatus
 import com.example.data.model.R2UploadPhase
+import com.example.data.model.RoomParticipant
+import com.example.data.model.WatchPartyQueueItem
 import com.example.data.model.WatchRoomMode
+import com.example.ui.components.HoldMenuAction
 import com.example.ui.components.KuroBadge
 import com.example.ui.components.KuroConfirmDialog
 import com.example.ui.components.KuroDialog
+import com.example.ui.components.KuroHoldContextMenuDialog
 import com.example.ui.components.KuroLottieAccent
 import com.example.ui.components.KuroLottieVisual
+import com.example.ui.components.KuroQrCodeImage
+import com.example.ui.components.KuroQrCodec
+import com.example.ui.components.KuroQrScannerDialog
 import com.example.ui.components.KuroSegmentedTabs
 import com.example.ui.components.KuroSurfaceCard
 import com.example.ui.components.ReactionEmojis
@@ -100,6 +114,7 @@ import com.example.ui.theme.KuroMotion
 import com.example.ui.theme.LocalBottomChromePadding
 import com.example.viewmodel.KuroViewModel
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun WatchPartyScreen(
     viewModel: KuroViewModel,
@@ -107,8 +122,10 @@ fun WatchPartyScreen(
 ) {
     val context = LocalContext.current
     val clipboard = LocalClipboardManager.current
+    val haptic = LocalHapticFeedback.current
     val scheme = MaterialTheme.colorScheme
     val activeRoom by viewModel.activeRoom.collectAsStateWithLifecycle()
+    val roomPassphrase by viewModel.roomPassphrase.collectAsStateWithLifecycle()
     val chatMessages by viewModel.chatMessages.collectAsStateWithLifecycle()
     val voiceParticipants by viewModel.voiceParticipants.collectAsStateWithLifecycle()
     val roomParticipants by viewModel.roomParticipants.collectAsStateWithLifecycle()
@@ -135,12 +152,17 @@ fun WatchPartyScreen(
         mutableStateOf(storageProfiles.firstOrNull { it.isDefault } ?: storageProfiles.firstOrNull())
     }
     var showQrInviteDialog by remember { mutableStateOf(false) }
+    var showQrScannerDialog by remember { mutableStateOf(false) }
     var showConfirmLeaveRoom by remember { mutableStateOf(false) }
     var showConfirmCancelUpload by remember { mutableStateOf(false) }
 
+    var holdQueueItem by remember { mutableStateOf<WatchPartyQueueItem?>(null) }
+    var holdViewer by remember { mutableStateOf<RoomParticipant?>(null) }
+    var holdChatMessage by remember { mutableStateOf<DecryptedChatMessage?>(null) }
+
     // Segmented views eliminate stacked vertical card walls
     var lobbySegment by remember { mutableIntStateOf(0) } // 0=Join, 1=Host, 2=LAN Wi-Fi
-    var roomSegment by remember { mutableIntStateOf(0) }  // 0=Queue, 1=Media Sync, 2=Chat & Voice
+    var roomSegment by remember { mutableIntStateOf(0) }  // 0=Queue, 1=Viewers, 2=Media & LAN, 3=Chat
 
     val cloudUploadPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) {
@@ -162,11 +184,12 @@ fun WatchPartyScreen(
             .statusBarsPadding()
             .kuroHorizontalSwipeStepper(
                 enabled = prefs.swipeBetweenCategoriesEnabled,
+                sensitivityMultiplier = prefs.swipeGestureSensitivity,
                 onSwipeNext = {
                     if (activeRoom == null) {
                         if (lobbySegment < 2) lobbySegment++
                     } else {
-                        if (roomSegment < 2) roomSegment++
+                        if (roomSegment < 3) roomSegment++
                     }
                 },
                 onSwipePrev = {
@@ -187,7 +210,7 @@ fun WatchPartyScreen(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
-                Column {
+                Column(modifier = Modifier.weight(1f)) {
                     Text(
                         text = "Watch Party",
                         style = MaterialTheme.typography.headlineMedium,
@@ -205,6 +228,17 @@ fun WatchPartyScreen(
                         size = 38.dp,
                         tint = scheme.primary
                     )
+                } else {
+                    IconButton(
+                        onClick = { showQrScannerDialog = true },
+                        modifier = Modifier.testTag("header_scan_qr_button")
+                    ) {
+                        Icon(
+                            Icons.Rounded.QrCodeScanner,
+                            contentDescription = "Scan Watch Party QR",
+                            tint = scheme.primary
+                        )
+                    }
                 }
             }
         }
@@ -271,6 +305,17 @@ fun WatchPartyScreen(
                                     shape = RoundedCornerShape(14.dp),
                                     modifier = Modifier.fillMaxWidth()
                                 )
+                                Spacer(Modifier.height(12.dp))
+                                OutlinedButton(
+                                    onClick = { showQrScannerDialog = true },
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .testTag("scan_party_qr_button")
+                                ) {
+                                    Icon(Icons.Rounded.QrCodeScanner, null, modifier = Modifier.size(18.dp))
+                                    Spacer(Modifier.width(8.dp))
+                                    Text("Scan QR Invite (Camera or Screenshot)", fontWeight = FontWeight.SemiBold)
+                                }
                             }
                         }
 
@@ -477,7 +522,12 @@ fun WatchPartyScreen(
 
             item(key = "room_segments", contentType = "segments") {
                 KuroSegmentedTabs(
-                    labels = listOf("Queue (${roomQueue.size})", "Media & LAN", "Chat (${chatMessages.size})"),
+                    labels = listOf(
+                        "Queue (${roomQueue.size})",
+                        "Viewers (${roomParticipants.size})",
+                        "Media & LAN",
+                        "Chat (${chatMessages.size})"
+                    ),
                     selectedIndex = roomSegment,
                     onSelect = { roomSegment = it },
                     testTagPrefix = "party_room_tab"
@@ -490,7 +540,7 @@ fun WatchPartyScreen(
                         KuroSurfaceCard(modifier = Modifier.fillMaxWidth()) {
                             Text("Episode Voting Queue", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
                             Text(
-                                "Propose cloud/HTTP links and vote on what plays next.",
+                                "Propose cloud/HTTP links, vote on what plays next, or hold any item for quick actions.",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = scheme.onSurfaceVariant
                             )
@@ -540,7 +590,12 @@ fun WatchPartyScreen(
 
                     items(roomQueue, key = { "q_${it.id}" }, contentType = { "queue_item" }) { item ->
                         val voted = viewModel.currentUserId in item.voterUids
-                        KuroSurfaceCard(modifier = Modifier.fillMaxWidth(), contentPadding = PaddingValues(14.dp)) {
+                        KuroSurfaceCard(
+                            modifier = Modifier.fillMaxWidth(),
+                            contentPadding = PaddingValues(14.dp),
+                            onClick = { viewModel.toggleQueueVote(item) },
+                            onLongClick = { holdQueueItem = item }
+                        ) {
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 verticalAlignment = Alignment.CenterVertically,
@@ -580,6 +635,111 @@ fun WatchPartyScreen(
                 }
 
                 1 -> {
+                    item(key = "viewers_header", contentType = "viewers_header") {
+                        KuroSurfaceCard(modifier = Modifier.fillMaxWidth()) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text("Room Viewers", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                                    Text(
+                                        "Live R2 profile avatars, sync drift & direct-file match status. Hold any viewer for options.",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = scheme.onSurfaceVariant
+                                    )
+                                }
+                                KuroBadge(text = "${roomParticipants.size} LIVE")
+                            }
+                            if (prefs.profile.avatarCloudUrl.isBlank()) {
+                                Spacer(Modifier.height(10.dp))
+                                Surface(
+                                    shape = RoundedCornerShape(12.dp),
+                                    color = scheme.primaryContainer.copy(alpha = 0.45f),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        Icon(Icons.Rounded.Person, null, tint = scheme.primary, modifier = Modifier.size(18.dp))
+                                        Text(
+                                            "Tip: Upload your Profile Icon to R2 in the More tab so everyone here sees your avatar!",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = scheme.onSurface
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    if (roomParticipants.isEmpty()) {
+                        item(key = "viewers_empty", contentType = "empty") {
+                            KuroSurfaceCard(modifier = Modifier.fillMaxWidth()) {
+                                Text(
+                                    "Waiting for viewers to report presence…",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = scheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                    } else {
+                        items(roomParticipants, key = { "viewer_${it.userId}" }, contentType = { "viewer_row" }) { p ->
+                            val isSelf = p.userId == viewModel.currentUserId
+                            KuroSurfaceCard(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("viewer_card_${p.userId}"),
+                                contentPadding = PaddingValues(14.dp),
+                                onLongClick = { holdViewer = p }
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                                ) {
+                                    ProfileAvatarBadge(
+                                        avatarUri = p.avatarUrl,
+                                        presetId = p.avatarPresetId,
+                                        sizeDp = 48
+                                    )
+                                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                        ) {
+                                            Text(
+                                                text = p.displayName + if (isSelf) " (You)" else "",
+                                                style = MaterialTheme.typography.titleSmall,
+                                                fontWeight = FontWeight.Bold,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                            if (p.isHost) {
+                                                KuroBadge(text = "HOST")
+                                            }
+                                            if (p.avatarUrl.startsWith("http", ignoreCase = true)) {
+                                                KuroBadge(text = "R2")
+                                            }
+                                        }
+                                        Text(
+                                            text = "${p.syncStatus} • Drift ${p.driftMs}ms • ${p.matchStatus}",
+                                            style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                                            color = scheme.onSurfaceVariant,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                2 -> {
                     item(key = "shared_media_card", contentType = "media_sync") {
                         KuroSurfaceCard(modifier = Modifier.fillMaxWidth()) {
                             Text("Shared Media Source", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
@@ -785,9 +945,24 @@ fun WatchPartyScreen(
                             } else {
                                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                                     chatMessages.takeLast(16).forEach { msg ->
-                                        Column {
-                                            Text(msg.senderName, style = MaterialTheme.typography.labelSmall, color = scheme.primary, fontWeight = FontWeight.Bold)
-                                            Text(msg.plaintext, style = MaterialTheme.typography.bodyMedium)
+                                        Surface(
+                                            shape = RoundedCornerShape(12.dp),
+                                            color = scheme.surfaceContainerHigh.copy(alpha = 0.55f),
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .clip(RoundedCornerShape(12.dp))
+                                                .combinedClickable(
+                                                    onClick = {},
+                                                    onLongClick = {
+                                                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                                        holdChatMessage = msg
+                                                    }
+                                                )
+                                        ) {
+                                            Column(modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)) {
+                                                Text(msg.senderName, style = MaterialTheme.typography.labelSmall, color = scheme.primary, fontWeight = FontWeight.Bold)
+                                                Text(msg.plaintext, style = MaterialTheme.typography.bodyMedium)
+                                            }
                                         }
                                     }
                                 }
@@ -854,13 +1029,13 @@ fun WatchPartyScreen(
         onDismiss = { showConfirmCancelUpload = false }
     )
 
-    // Compose Unstyled Visual Room Invite QR Dialog
+    // Genuine ZXing ISO-scannable Room Invite QR Dialog
     val inviteRoom = activeRoom
     KuroDialog(
         visible = showQrInviteDialog && inviteRoom != null,
         onDismissRequest = { showQrInviteDialog = false },
         title = inviteRoom?.let { "Invite to ${it.title}" } ?: "Room Invite",
-        subtitle = "Friends can join directly with zero sign-in.",
+        subtitle = "Friends can scan this QR with Kuro's built-in QR scanner to join directly.",
         confirmAction = {
             Button(
                 onClick = {
@@ -878,14 +1053,17 @@ fun WatchPartyScreen(
         }
     ) {
         inviteRoom?.let { r ->
+            val qrPayload = remember(r.roomCode, roomPassphrase) {
+                KuroQrCodec.buildInvitePayload(r.roomCode, roomPassphrase)
+            }
             Column(
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(12.dp),
                 modifier = Modifier.fillMaxWidth()
             ) {
-                VisualInviteCodeMatrix(
-                    seed = "KURO:${r.roomCode}",
-                    modifier = Modifier.size(168.dp)
+                KuroQrCodeImage(
+                    payload = qrPayload,
+                    modifier = Modifier.size(204.dp)
                 )
                 Text(
                     text = r.roomCode,
@@ -893,8 +1071,140 @@ fun WatchPartyScreen(
                     fontWeight = FontWeight.ExtraBold,
                     color = scheme.primary
                 )
+                if (roomPassphrase.isNotBlank()) {
+                    KuroBadge(text = "E2EE PASSPHRASE EMBEDDED")
+                }
             }
         }
+    }
+
+    // Real CameraX + Screenshot Gallery QR Scanner Dialog
+    KuroQrScannerDialog(
+        visible = showQrScannerDialog,
+        onDismiss = { showQrScannerDialog = false },
+        onInviteScanned = { invite ->
+            showQrScannerDialog = false
+            joinCode = invite.roomCode
+            if (invite.passphrase.isNotBlank()) {
+                passphrase = invite.passphrase
+            }
+            viewModel.joinWatchRoom(invite.roomCode, invite.passphrase.ifBlank { passphrase })
+        },
+        onError = { msg -> viewModel.showToast(msg) }
+    )
+
+    // Long-Press Hold Menu for Queue Items
+    holdQueueItem?.let { qItem ->
+        val isHostNow = activeRoom != null && viewModel.isCurrentUserRoomHost(activeRoom!!)
+        val voted = viewModel.currentUserId in qItem.voterUids
+        val actions = buildList {
+            if (isHostNow) {
+                add(
+                    HoldMenuAction(
+                        id = "queue_play",
+                        label = "Play Now (Host)",
+                        subtitle = "Switch the entire room to this episode",
+                        icon = Icons.Rounded.PlayArrow
+                    ) { viewModel.playQueueItemAsHost(qItem) }
+                )
+            }
+            add(
+                HoldMenuAction(
+                    id = "queue_vote",
+                    label = if (voted) "Remove Vote" else "Upvote Episode",
+                    subtitle = "${qItem.voteCount} vote(s) so far",
+                    icon = Icons.Rounded.ThumbUp
+                ) { viewModel.toggleQueueVote(qItem) }
+            )
+            add(
+                HoldMenuAction(
+                    id = "queue_copy_url",
+                    label = "Copy Stream URL",
+                    subtitle = qItem.mediaUrl.take(48),
+                    icon = Icons.Rounded.ContentCopy
+                ) {
+                    clipboard.setText(AnnotatedString(qItem.mediaUrl))
+                    viewModel.showToast("Stream URL copied")
+                }
+            )
+            add(
+                HoldMenuAction(
+                    id = "queue_delete",
+                    label = "Remove from Queue",
+                    subtitle = "Delete this proposal",
+                    icon = Icons.Rounded.DeleteOutline,
+                    destructive = true
+                ) { viewModel.deleteQueueItem(qItem.id) }
+            )
+        }
+        KuroHoldContextMenuDialog(
+            title = qItem.title,
+            subtitle = "Proposed by ${qItem.proposedByName}",
+            actions = actions,
+            onDismiss = { holdQueueItem = null }
+        )
+    }
+
+    // Long-Press Hold Menu for Viewers
+    holdViewer?.let { viewer ->
+        val isHostNow = activeRoom != null && viewModel.isCurrentUserRoomHost(activeRoom!!)
+        val actions = buildList {
+            add(
+                HoldMenuAction(
+                    id = "viewer_copy_name",
+                    label = "Copy Display Name",
+                    subtitle = viewer.displayName,
+                    icon = Icons.Rounded.ContentCopy
+                ) {
+                    clipboard.setText(AnnotatedString(viewer.displayName))
+                    viewModel.showToast("Copied ${viewer.displayName}")
+                }
+            )
+            if (isHostNow && viewer.userId != viewModel.currentUserId && !viewer.isHost) {
+                add(
+                    HoldMenuAction(
+                        id = "viewer_transfer_host",
+                        label = "Transfer Host Role",
+                        subtitle = "Make ${viewer.displayName} the room controller",
+                        icon = Icons.Rounded.Star
+                    ) { viewModel.transferRoomHost(viewer.userId, viewer.displayName) }
+                )
+            }
+        }
+        KuroHoldContextMenuDialog(
+            title = viewer.displayName,
+            subtitle = "${viewer.syncStatus} • ${viewer.matchStatus}",
+            actions = actions,
+            onDismiss = { holdViewer = null }
+        )
+    }
+
+    // Long-Press Hold Menu for Chat Messages
+    holdChatMessage?.let { msg ->
+        KuroHoldContextMenuDialog(
+            title = msg.senderName,
+            subtitle = msg.plaintext.take(64),
+            actions = listOf(
+                HoldMenuAction(
+                    id = "chat_copy",
+                    label = "Copy Message",
+                    subtitle = "Copy plaintext to clipboard",
+                    icon = Icons.Rounded.ContentCopy
+                ) {
+                    clipboard.setText(AnnotatedString(msg.plaintext))
+                    viewModel.showToast("Message copied")
+                },
+                HoldMenuAction(
+                    id = "chat_danmaku",
+                    label = "Send as Danmaku",
+                    subtitle = "Float this message across the theater screen",
+                    icon = Icons.Rounded.Subtitles
+                ) {
+                    viewModel.sendDanmakuComment(msg.plaintext, mode = DanmakuMode.SCROLL)
+                }
+            ),
+            onDismiss = { holdChatMessage = null }
+        )
     }
 }
 
@@ -1022,49 +1332,6 @@ private fun LanWifiStudioCard(
                                 )
                             }
                             Icon(Icons.Rounded.PlayArrow, contentDescription = "Join LAN room", tint = scheme.primary)
-                        }
-                    }
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun VisualInviteCodeMatrix(seed: String, modifier: Modifier = Modifier) {
-    val scheme = MaterialTheme.colorScheme
-    val modules = 21
-    val fg = scheme.onPrimary
-    val bg = scheme.primary
-    Surface(
-        shape = RoundedCornerShape(18.dp),
-        color = bg,
-        modifier = modifier
-    ) {
-        Canvas(modifier = Modifier.fillMaxSize().padding(14.dp)) {
-            val cell = size.minDimension / modules
-            fun drawFinder(row: Int, col: Int) {
-                for (r in 0..6) {
-                    for (c in 0..6) {
-                        val border = r == 0 || r == 6 || c == 0 || c == 6
-                        val center = r in 2..4 && c in 2..4
-                        if (border || center) {
-                            drawRect(fg, Offset((col + c) * cell, (row + r) * cell), Size(cell, cell))
-                        }
-                    }
-                }
-            }
-            drawFinder(0, 0)
-            drawFinder(0, modules - 7)
-            drawFinder(modules - 7, 0)
-            var h = seed.hashCode().toLong() * 2654435761L
-            for (r in 0 until modules) {
-                for (c in 0 until modules) {
-                    val inFinder = (r < 8 && c < 8) || (r < 8 && c >= modules - 8) || (r >= modules - 8 && c < 8)
-                    if (!inFinder) {
-                        h = (h * 6364136223846793005L + 1442695040888963407L)
-                        if (((h ushr 24) and 1L) == 1L) {
-                            drawRect(fg, Offset(c * cell, r * cell), Size(cell, cell))
                         }
                     }
                 }

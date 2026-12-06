@@ -25,10 +25,14 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
+import androidx.compose.material.icons.automirrored.rounded.QueueMusic
 import androidx.compose.material.icons.rounded.AutoFixHigh
 import androidx.compose.material.icons.rounded.Backup
+import androidx.compose.material.icons.rounded.BarChart
 import androidx.compose.material.icons.rounded.CloudQueue
 import androidx.compose.material.icons.rounded.CloudSync
+import androidx.compose.material.icons.rounded.CloudUpload
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.CreateNewFolder
 import androidx.compose.material.icons.rounded.DarkMode
@@ -36,18 +40,17 @@ import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.Key
 import androidx.compose.material.icons.rounded.LinkOff
-import androidx.compose.material.icons.rounded.LocalFireDepartment
-import androidx.compose.material.icons.rounded.Movie
 import androidx.compose.material.icons.rounded.PhotoLibrary
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Restore
-import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material.icons.rounded.Sync
 import androidx.compose.material.icons.rounded.Tonality
+import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material3.Button
 import androidx.compose.material3.Checkbox
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -76,6 +79,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.data.local.KuroPreferences
 import com.example.data.model.KuroThemePreset
+import com.example.data.model.UiState
 import com.example.ui.components.KuroBadge
 import com.example.ui.components.KuroConfirmDialog
 import com.example.ui.components.KuroDialog
@@ -89,20 +93,32 @@ import com.example.viewmodel.KuroViewModel
 
 @Composable
 fun ProfileScreen(
-    viewModel: KuroViewModel
+    viewModel: KuroViewModel,
+    onOpenStats: () -> Unit = {},
+    onOpenVault: () -> Unit = {},
+    onOpenStudio: () -> Unit = {}
 ) {
     val scheme = MaterialTheme.colorScheme
     val clipboard = LocalClipboardManager.current
     val prefs by viewModel.prefs.collectAsStateWithLifecycle()
     val library by viewModel.libraryItems.collectAsStateWithLifecycle()
+    val vaultItems by viewModel.vaultItems.collectAsStateWithLifecycle()
+    val playlistsState by viewModel.playlistsState.collectAsStateWithLifecycle()
     val storageProfiles by viewModel.storageProfiles.collectAsStateWithLifecycle()
     val bookmarks by viewModel.bookmarks.collectAsStateWithLifecycle()
     val syncVaultState by viewModel.syncVaultState.collectAsStateWithLifecycle()
     val workspaceSummary by viewModel.workspaceSummary.collectAsStateWithLifecycle()
     val workspaceBackups by viewModel.workspaceBackups.collectAsStateWithLifecycle()
     val isReindexingWorkspace by viewModel.isReindexingWorkspace.collectAsStateWithLifecycle()
+    val isUploadingAvatar by viewModel.isUploadingAvatar.collectAsStateWithLifecycle()
+    val playlists = (playlistsState as? UiState.Success)?.data.orEmpty()
 
     val profile = prefs.profile
+    val r2AvatarPicker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
+        if (uri != null) {
+            viewModel.uploadProfileAvatarToR2(uri)
+        }
+    }
     var showEditDialog by remember { mutableStateOf(false) }
     var showBackupExportDialog by remember { mutableStateOf(false) }
     var exportBackupToWorkspaceMode by remember { mutableStateOf(false) }
@@ -153,11 +169,25 @@ fun ProfileScreen(
         verticalArrangement = Arrangement.spacedBy(16.dp)
     ) {
         item(key = "header") {
-            Text(
-                "Profile",
-                style = MaterialTheme.typography.headlineMedium,
-                fontWeight = FontWeight.Bold
-            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Column {
+                    Text(
+                        "More",
+                        style = MaterialTheme.typography.headlineMedium,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Text(
+                        "Profile, encrypted sync, stats, vault & studio",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = scheme.onSurfaceVariant
+                    )
+                }
+                KuroBadge(text = "v1.01-beta")
+            }
         }
 
         // Hero Profile Identity Card
@@ -171,17 +201,25 @@ fun ProfileScreen(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     ProfileAvatarBadge(
-                        avatarUri = profile.avatarUri,
+                        avatarUri = profile.effectiveAvatarSource,
                         presetId = profile.avatarPresetId,
                         sizeDp = 74
                     )
                     Spacer(Modifier.width(16.dp))
                     Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                        Text(
-                            text = profile.displayName,
-                            style = MaterialTheme.typography.titleLarge,
-                            fontWeight = FontWeight.Bold
-                        )
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Text(
+                                text = profile.displayName,
+                                style = MaterialTheme.typography.titleLarge,
+                                fontWeight = FontWeight.Bold
+                            )
+                            if (profile.avatarCloudUrl.isNotBlank()) {
+                                KuroBadge(text = "R2 ICON")
+                            }
+                        }
                         Text(
                             text = profile.formattedHandle,
                             style = MaterialTheme.typography.labelLarge,
@@ -218,6 +256,24 @@ fun ProfileScreen(
                         Spacer(Modifier.width(6.dp))
                         Text("Setup Wizard")
                     }
+                }
+                Spacer(Modifier.height(8.dp))
+                OutlinedButton(
+                    enabled = !isUploadingAvatar,
+                    onClick = {
+                        r2AvatarPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+                    },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("upload_avatar_r2_button")
+                ) {
+                    Icon(Icons.Rounded.CloudUpload, null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Text(
+                        if (isUploadingAvatar) "Uploading Profile Icon to R2…"
+                        else if (profile.avatarCloudUrl.isNotBlank()) "Update R2 Watch Party Icon"
+                        else "Upload Profile Icon to R2 (Watch Parties)"
+                    )
                 }
             }
         }
@@ -366,6 +422,45 @@ fun ProfileScreen(
             }
         }
 
+        // Clean section divider separating the top 2 hero cards (Profile + Sync Vault) from Stats, Vault, Studio & Tools
+        item(key = "more_section_divider") {
+            HorizontalDivider(
+                modifier = Modifier.padding(vertical = 2.dp),
+                color = scheme.outlineVariant.copy(alpha = 0.45f)
+            )
+        }
+
+        // Hub Destinations: Stats, Vault & Lists, Kuro Studio
+        item(key = "more_destinations_group") {
+            val hoursWatched = profile.totalWatchTimeMs / 3_600_000.0
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                MoreDestinationRowCard(
+                    icon = Icons.Rounded.BarChart,
+                    title = "Stats",
+                    subtitle = "${String.format("%.1fh", hoursWatched)} watched • ${profile.watchStreakDays}d streak • ${library.size} items",
+                    badgeText = "${bookmarks.size} PINS",
+                    tag = "more_open_stats_button",
+                    onClick = onOpenStats
+                )
+                MoreDestinationRowCard(
+                    icon = Icons.AutoMirrored.Rounded.QueueMusic,
+                    title = "Vault & Lists",
+                    subtitle = "${vaultItems.size} encrypted offline • ${playlists.size} playlists • ${bookmarks.size} pins",
+                    badgeText = if (vaultItems.isNotEmpty()) "KRV2" else null,
+                    tag = "more_open_vault_button",
+                    onClick = onOpenVault
+                )
+                MoreDestinationRowCard(
+                    icon = Icons.Rounded.Tune,
+                    title = "Kuro Studio",
+                    subtitle = "24+ themes, custom colors, gestures, subtitles, torrent server & ${storageProfiles.size} R2/S3 bucket(s)",
+                    badgeText = "70+ OPS",
+                    tag = "more_open_studio_button",
+                    onClick = onOpenStudio
+                )
+            }
+        }
+
         // Quick Display Panel Switch (OLED vs Non-OLED LCD)
         item(key = "display_panel_switch") {
             KuroSurfaceCard(modifier = Modifier.fillMaxWidth(), contentPadding = PaddingValues(16.dp)) {
@@ -399,42 +494,6 @@ fun ProfileScreen(
                         tag = "quick_theme_lcd",
                         modifier = Modifier.weight(1f),
                         onClick = { viewModel.setThemePreset(KuroThemePreset.MINT_SLATE_LCD) }
-                    )
-                }
-            }
-        }
-
-        // Personal Watch-Time Analytics Bento Grid
-        item(key = "analytics_grid") {
-            val hoursWatched = profile.totalWatchTimeMs / 3_600_000.0
-            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                Text("Watch Analytics", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-                Row(horizontalArrangement = Arrangement.spacedBy(12.dp), modifier = Modifier.fillMaxWidth()) {
-                    AnalyticsStatCard(
-                        icon = Icons.Rounded.Schedule,
-                        value = String.format("%.1fh", hoursWatched),
-                        label = "Watch Time",
-                        modifier = Modifier.weight(1f)
-                    )
-                    AnalyticsStatCard(
-                        icon = Icons.Rounded.LocalFireDepartment,
-                        value = "${profile.watchStreakDays}d",
-                        label = "Streak",
-                        modifier = Modifier.weight(1f)
-                    )
-                }
-                Row(horizontalArrangement = Arrangement.spacedBy(12.dp), modifier = Modifier.fillMaxWidth()) {
-                    AnalyticsStatCard(
-                        icon = Icons.Rounded.Movie,
-                        value = "${library.size} (${bookmarks.size} pins)",
-                        label = "Library & Pins",
-                        modifier = Modifier.weight(1f)
-                    )
-                    AnalyticsStatCard(
-                        icon = Icons.Rounded.CloudQueue,
-                        value = "${storageProfiles.size}",
-                        label = "Cloud Buckets",
-                        modifier = Modifier.weight(1f)
                     )
                 }
             }
@@ -663,8 +722,10 @@ fun ProfileScreen(
         initialUsername = profile.username,
         initialDisplayName = profile.displayName,
         initialBio = profile.bio,
-        initialAvatarUri = profile.avatarUri,
+        initialAvatarUri = profile.effectiveAvatarSource,
         initialPresetId = profile.avatarPresetId,
+        isUploadingAvatar = isUploadingAvatar,
+        onUploadToR2 = { uri -> viewModel.uploadProfileAvatarToR2(uri) },
         onDismiss = { showEditDialog = false },
         onSave = { u, d, b, uri, preset ->
             viewModel.updateProfile(u, d, b, uri, preset)
@@ -827,21 +888,67 @@ private fun ThemeQuickPill(
 }
 
 @Composable
-private fun AnalyticsStatCard(
+private fun MoreDestinationRowCard(
     icon: ImageVector,
-    value: String,
-    label: String,
-    modifier: Modifier = Modifier
+    title: String,
+    subtitle: String,
+    badgeText: String? = null,
+    tag: String,
+    onClick: () -> Unit
 ) {
-    KuroSurfaceCard(modifier = modifier, contentPadding = PaddingValues(16.dp)) {
-        Icon(icon, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(22.dp))
-        Spacer(Modifier.height(10.dp))
-        Text(
-            value,
-            style = MaterialTheme.typography.titleMedium.copy(fontFeatureSettings = "tnum"),
-            fontWeight = FontWeight.Bold
-        )
-        Text(label, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    val scheme = MaterialTheme.colorScheme
+    KuroSurfaceCard(
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag(tag),
+        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
+        onClick = onClick
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(14.dp)
+        ) {
+            Surface(
+                shape = RoundedCornerShape(14.dp),
+                color = scheme.primaryContainer.copy(alpha = 0.65f),
+                modifier = Modifier.size(44.dp)
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Icon(
+                        imageVector = icon,
+                        contentDescription = null,
+                        tint = scheme.primary,
+                        modifier = Modifier.size(22.dp)
+                    )
+                }
+            }
+            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Text(
+                        text = title,
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold
+                    )
+                    if (!badgeText.isNullOrBlank()) {
+                        KuroBadge(text = badgeText)
+                    }
+                }
+                Text(
+                    text = subtitle,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = scheme.onSurfaceVariant
+                )
+            }
+            Icon(
+                imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+                contentDescription = "Open $title",
+                tint = scheme.onSurfaceVariant
+            )
+        }
     }
 }
 
@@ -853,6 +960,8 @@ private fun EditProfileDialog(
     initialBio: String,
     initialAvatarUri: String,
     initialPresetId: Int,
+    isUploadingAvatar: Boolean = false,
+    onUploadToR2: (Uri) -> Unit = {},
     onDismiss: () -> Unit,
     onSave: (String, String, String, String, Int) -> Unit
 ) {
@@ -863,7 +972,10 @@ private fun EditProfileDialog(
     var presetId by remember(visible, initialPresetId) { mutableIntStateOf(initialPresetId) }
 
     val photoPicker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
-        if (uri != null) avatarUri = uri.toString()
+        if (uri != null) {
+            avatarUri = uri.toString()
+            onUploadToR2(uri)
+        }
     }
     val validUsername = KuroPreferences.isValidUsername(username)
 
@@ -871,7 +983,7 @@ private fun EditProfileDialog(
         visible = visible,
         onDismissRequest = onDismiss,
         title = "Edit Profile",
-        subtitle = "Account-free local handle shown in Watch Parties.",
+        subtitle = "Account-free handle & R2-synced Watch Party avatar.",
         confirmAction = {
             Button(
                 enabled = validUsername && displayName.isNotBlank(),
@@ -887,13 +999,14 @@ private fun EditProfileDialog(
             ProfileAvatarBadge(avatarUri = avatarUri, presetId = presetId, sizeDp = 56)
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 OutlinedButton(
+                    enabled = !isUploadingAvatar,
                     onClick = {
                         photoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
                     }
                 ) {
                     Icon(Icons.Rounded.PhotoLibrary, null, modifier = Modifier.size(16.dp))
                     Spacer(Modifier.width(6.dp))
-                    Text("Pick Photo")
+                    Text(if (isUploadingAvatar) "Uploading to R2…" else "Pick & Upload to R2")
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     (0..5).forEach { id ->

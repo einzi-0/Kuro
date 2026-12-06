@@ -780,6 +780,50 @@ class UniversalS3Client(
             }
         }
 
+    suspend fun putObjectBytes(
+        profile: StorageProfile,
+        objectKey: String,
+        bytes: ByteArray,
+        contentType: String = "image/jpeg"
+    ): Result<S3UploadedObject> = withContext(Dispatchers.IO) {
+        runCatching {
+            require(profile.isConfiguredForS3) { "Configure an R2/S3 storage profile first." }
+            require(bytes.isNotEmpty()) { "Payload cannot be empty." }
+            val signed = S3SigV4Signer.signHeaders(
+                method = "PUT",
+                profile = profile,
+                objectKey = objectKey,
+                payloadBytes = bytes,
+                extraHeaders = mapOf("Content-Type" to contentType)
+            )
+            val body = bytes.toRequestBody(contentType.toMediaType())
+            val req = Request.Builder()
+                .url(signed.url)
+                .apply { signed.headers.forEach { (k, v) -> header(k, v) } }
+                .put(body)
+                .build()
+            httpClient.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) {
+                    val errText = resp.body?.string().orEmpty()
+                    val code = extractXmlTag(errText, "Code").ifBlank { resp.message }
+                    throw IOException("Upload failed (HTTP ${resp.code}: $code)")
+                }
+            }
+            val playbackUrl = S3SigV4Signer.buildPlaybackUrl(profile, objectKey)
+            val expiryMs = if (profile.publicCdnBaseUrl.isNotBlank()) {
+                0L
+            } else {
+                System.currentTimeMillis() + profile.presignedUrlExpiryHours.coerceIn(1, 168) * 3_600_000L
+            }
+            S3UploadedObject(
+                objectKey = objectKey,
+                playbackUrl = playbackUrl,
+                fileSizeBytes = bytes.size.toLong(),
+                expiresAtMs = expiryMs
+            )
+        }
+    }
+
     companion object {
         const val DEFAULT_PART_SIZE_BYTES = 8L * 1024L * 1024L // 8 MiB
 

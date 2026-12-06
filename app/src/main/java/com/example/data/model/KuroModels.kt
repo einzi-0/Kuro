@@ -11,16 +11,34 @@ enum class KuroThemePreset(
     val label: String,
     val subtitle: String,
     val isOled: Boolean = true,
-    val isLight: Boolean = false
+    val isLight: Boolean = false,
+    val previewAccentArgb: Long = 0xFFCCFFEE,
+    val previewSurfaceArgb: Long = 0xFF060B0A
 ) {
-    MINT_OBSIDIAN("Mint Obsidian", "OLED Dark • #CCFFEE", isOled = true, isLight = false),
-    MINT_SLATE_LCD("Mint Slate", "Non-OLED LCD Dark", isOled = false, isLight = false),
-    MINT_DAYLIGHT("Mint Daylight", "Crisp Light Mode", isOled = false, isLight = true),
-    OBSIDIAN_VIOLET("Obsidian Violet", "OLED Deep Violet", isOled = true, isLight = false),
-    CYBER_CYAN("Cyber Cyan", "OLED Neon Cyan", isOled = true, isLight = false),
-    SAKURA_ROSE("Sakura Rose", "OLED Warm Rose", isOled = true, isLight = false),
-    EMERALD_PULSE("Emerald Pulse", "OLED Emerald", isOled = true, isLight = false),
-    AMOLED_MONO("AMOLED Mono", "Pure Black Mono", isOled = true, isLight = false);
+    MINT_OBSIDIAN("Mint Obsidian", "Default OLED • #CCFFEE", true, false, 0xFFCCFFEE, 0xFF060B0A),
+    MINT_SLATE_LCD("Mint Slate", "Non-OLED LCD Dark", false, false, 0xFFCCFFEE, 0xFF121818),
+    MINT_DAYLIGHT("Mint Daylight", "Crisp Light Mode", false, true, 0xFF007A62, 0xFFF2FAF7),
+    OBSIDIAN_VIOLET("Obsidian Violet", "OLED Deep Violet", true, false, 0xFFB388FF, 0xFF09070F),
+    CYBER_CYAN("Cyber Cyan", "OLED Neon Cyan", true, false, 0xFF38BDF8, 0xFF060A10),
+    SAKURA_ROSE("Sakura Rose", "OLED Warm Rose", true, false, 0xFFFF7A9A, 0xFF0D070A),
+    EMERALD_PULSE("Emerald Pulse", "OLED Vivid Emerald", true, false, 0xFF34D399, 0xFF050C09),
+    AMOLED_MONO("AMOLED Mono", "Pure Black Studio", true, false, 0xFFF8FAFC, 0xFF000000),
+    CRIMSON_CINEMA("Crimson Cinema", "OLED Velvet Red", true, false, 0xFFFF5268, 0xFF0D0507),
+    AMBER_NOIR("Amber Noir", "OLED Golden Amber", true, false, 0xFFFFB74D, 0xFF0C0905),
+    COBALT_MIDNIGHT("Cobalt Midnight", "Deep Royal Blue", true, false, 0xFF60A5FA, 0xFF060913),
+    MATCHA_FOREST("Matcha Forest", "Warm Moss OLED", false, false, 0xFFA3E635, 0xFF0D120A),
+    SUNSET_CORAL("Sunset Coral", "Vibrant Tangerine", true, false, 0xFFFF7E5F, 0xFF0E0806),
+    LAVENDER_DUSK("Lavender Dusk", "Soft Lilac Night", false, false, 0xFFD8B4FE, 0xFF130F1A),
+    ARCTIC_ICE("Arctic Ice", "Glacial Frost Dark", false, false, 0xFF7DD3FC, 0xFF0D141B),
+    DRACULA_GOTHIC("Dracula Gothic", "Classic Purple Pink", false, false, 0xFFBD93F9, 0xFF171822),
+    NORD_FROST("Nord Frost", "Scandinavian Slate", false, false, 0xFF88C0D0, 0xFF1B202A),
+    CATPPUCCIN_MOCHA("Catppuccin Mocha", "Pastel Mauve Dark", false, false, 0xFFCBA6F7, 0xFF181825),
+    TOKYO_NIGHT("Tokyo Night", "Shibuya Electric Blue", false, false, 0xFF7AA2F7, 0xFF131521),
+    GRUVBOX_WARM("Gruvbox Warm", "Retro Terracotta", false, false, 0xFFFE8019, 0xFF1B1917),
+    SOLARIZED_INK("Solarized Ink", "Precision Teal Dark", false, false, 0xFF2AA198, 0xFF00242E),
+    GOLD_SOVEREIGN("Gold Sovereign", "Champagne Obsidian", true, false, 0xFFE6C27A, 0xFF0A0906),
+    PAPER_WARM_LIGHT("Warm Paper", "Editorial Cream Light", false, true, 0xFFB45309, 0xFFFAF6F0),
+    INDIGO_SKY_LIGHT("Indigo Sky", "Clean Daylight Blue", false, true, 0xFF4338CA, 0xFFF4F6FC);
 
     companion object {
         fun fromRaw(raw: String?): KuroThemePreset =
@@ -185,14 +203,22 @@ enum class WatchRoomMode(val label: String) {
     }
 }
 
-enum class TranscodeProfile(val id: String, val label: String, val badge: String) {
-    ORIGINAL("original", "Original Passthrough", "RAW / MKV"),
-    HIRES_FLAC("hires_flac", "Hi-Res Audio 24-bit", "FLAC 96kHz"),
-    OPUS_BALANCED("opus_balanced", "Balanced Opus 5.1", "OPUS 256k"),
-    LOW_BANDWIDTH("low_bandwidth", "Low-Latency Mobile", "HEVC / 96k"),
-    H264_720P_4MBPS("h264_720p_4mbps", "H.264 720p MP4", "H.264 4M"),
-    HEVC_720P_3MBPS("hevc_720p_3mbps", "HEVC 720p Compact", "HEVC 3M"),
-    H264_480P_2MBPS("h264_480p_2mbps", "H.264 480p Saver", "H.264 2M")
+enum class TranscodeProfile(
+    val id: String,
+    val label: String,
+    val badge: String,
+    val targetHeightPx: Int = 0,
+    val isHevc: Boolean = false
+) {
+    ORIGINAL("original", "Original Passthrough", "RAW / MKV", 0, false),
+    HIRES_FLAC("hires_flac", "Hi-Res Audio 24-bit", "FLAC 96kHz", 0, false),
+    OPUS_BALANCED("opus_balanced", "Balanced Opus 5.1", "OPUS 256k", 0, false),
+    LOW_BANDWIDTH("low_bandwidth", "Low-Latency Mobile", "HEVC / 96k", 480, true),
+    H264_1080P_8MBPS("h264_1080p_8mbps", "H.264 1080p Full HD", "H.264 1080p", 1080, false),
+    HEVC_1080P_5MBPS("hevc_1080p_5mbps", "HEVC 1080p Full HD", "HEVC 1080p", 1080, true),
+    H264_720P_4MBPS("h264_720p_4mbps", "H.264 720p HD", "H.264 720p", 720, false),
+    HEVC_720P_3MBPS("hevc_720p_3mbps", "HEVC 720p Compact", "HEVC 720p", 720, true),
+    H264_480P_2MBPS("h264_480p_2mbps", "H.264 480p Saver", "H.264 480p", 480, false)
 }
 
 enum class CastProtocol(val label: String) {
@@ -418,6 +444,7 @@ data class LocalUserProfile(
     val displayName: String = "Kuro Viewer",
     val bio: String = "Watching in 120Hz Mint Obsidian",
     val avatarUri: String = "",
+    val avatarCloudUrl: String = "",
     val avatarPresetId: Int = 0,
     val createdAtMs: Long = 0L,
     val totalWatchTimeMs: Long = 0L,
@@ -427,6 +454,9 @@ data class LocalUserProfile(
 ) {
     val formattedHandle: String
         get() = "@${username.trim().trimStart('@').ifBlank { "kuro_viewer" }}"
+
+    val effectiveAvatarSource: String
+        get() = avatarCloudUrl.ifBlank { avatarUri }
 }
 
 enum class LibraryViewMode(val label: String) {
@@ -607,6 +637,8 @@ data class RoomParticipant(
     val userId: String = "",
     val displayName: String = "",
     val isHost: Boolean = false,
+    val avatarUrl: String = "",
+    val avatarPresetId: Int = 0,
     val fileFingerprint: String = "",
     val fileSizeBytes: Long = 0L,
     val fileDurationMs: Long = 0L,

@@ -414,7 +414,9 @@ class KuroFirestoreRepository(
         matchStatus: ParticipantMatchStatus,
         syncStatus: SyncHealthStatus,
         driftMs: Long,
-        memberUids: List<String>
+        memberUids: List<String>,
+        avatarUrl: String = "",
+        avatarPresetId: Int = 0
     ): Result<Unit> {
         val safeCode = sanitizeDocId(roomCode.uppercase())
         var path = "rooms/$safeCode/participants/unknown"
@@ -427,6 +429,8 @@ class KuroFirestoreRepository(
             val safeName = displayName.trim().ifBlank { "Viewer" }.take(80)
             val safeHash = fileFingerprint.trim().replace(Regex("[^a-zA-Z0-9:_\\-]"), "").take(128)
             val clampedDrift = driftMs.coerceIn(-86_400_000L, 86_400_000L)
+            val safeAvatarUrl = sanitizeSharedMediaUrl(avatarUrl).take(2048)
+            val safeAvatarPreset = avatarPresetId.coerceIn(0, 20)
 
             val snap = docRef.get().await()
             if (!snap.exists()) {
@@ -434,6 +438,8 @@ class KuroFirestoreRepository(
                     "userId" to uid,
                     "displayName" to safeName,
                     "isHost" to isHost,
+                    "avatarUrl" to safeAvatarUrl,
+                    "avatarPresetId" to safeAvatarPreset,
                     "fileFingerprint" to safeHash,
                     "fileSizeBytes" to fileSizeBytes.coerceIn(0L, 1_099_511_627_776L),
                     "fileDurationMs" to fileDurationMs.coerceIn(0L, 86_400_000L),
@@ -451,6 +457,8 @@ class KuroFirestoreRepository(
                     mapOf(
                         "displayName" to safeName,
                         "isHost" to isHost,
+                        "avatarUrl" to safeAvatarUrl,
+                        "avatarPresetId" to safeAvatarPreset,
                         "fileFingerprint" to safeHash,
                         "fileSizeBytes" to fileSizeBytes.coerceIn(0L, 1_099_511_627_776L),
                         "fileDurationMs" to fileDurationMs.coerceIn(0L, 86_400_000L),
