@@ -558,3 +558,145 @@ test("Watch Party v2: queue voting, timed Danmaku, and NTP clockPings rules enfo
   );
 });
 
+// --- 6. SHARED CROSS-PLATFORM PASSPHRASE SYNC VAULTS (/syncVaults/{vaultId}) ---
+
+test("Passphrase Sync Vaults: list denied, SHA-256 writeProof enforced, immutable hash, subcollections & size caps", async () => {
+  const crypto = require("node:crypto");
+  const db = testEnv.unauthenticatedContext().firestore();
+
+  const passphrase = "KURO-MINT-OBSD-SYNC-2026";
+  const idBytes = crypto.pbkdf2Sync(passphrase, "kuro-sync-v1-id", 100000, 16, "sha256");
+  const proofBytes = crypto.pbkdf2Sync(passphrase, "kuro-sync-v1-proof", 100000, 32, "sha256");
+  const vaultId = "sync_" + idBytes.toString("hex");
+  const writeProof = proofBytes.toString("hex");
+  const writeTokenHash = crypto.createHash("sha256").update(Buffer.from(writeProof, "utf8")).digest("hex");
+
+  const wrongProof = "0".repeat(64);
+  const wrongTokenHash = crypto.createHash("sha256").update(Buffer.from(wrongProof, "utf8")).digest("hex");
+
+  // 1. Collection enumeration (list) on /syncVaults is strictly denied
+  await assertFails(db.collection("syncVaults").get());
+
+  // 2. Invalid vaultId format rejected
+  await assertFails(
+    db.collection("syncVaults").doc("bad_vault_id").set({
+      schemaVersion: 1,
+      writeTokenHash,
+      writeProof,
+      updatedAtMs: Date.now(),
+      lastDeviceLabel: "Pixel 9 Pro",
+    })
+  );
+
+  // 3. Mismatched writeProof vs writeTokenHash rejected on create
+  await assertFails(
+    db.collection("syncVaults").doc(vaultId).set({
+      schemaVersion: 1,
+      writeTokenHash,
+      writeProof: wrongProof,
+      updatedAtMs: Date.now(),
+      lastDeviceLabel: "Attacker",
+    })
+  );
+
+  // 4. Valid vault creation succeeds
+  const vaultRef = db.collection("syncVaults").doc(vaultId);
+  await assertSucceeds(
+    vaultRef.set({
+      schemaVersion: 1,
+      writeTokenHash,
+      writeProof,
+      updatedAtMs: Date.now(),
+      lastDeviceLabel: "Pixel 9 Pro",
+    })
+  );
+
+  // Enumeration still fails after vault exists
+  await assertFails(db.collection("syncVaults").get());
+
+  // Direct get with known 128-bit vaultId succeeds
+  await assertSucceeds(vaultRef.get());
+
+  // 5. Updating manifest with valid writeProof succeeds; tampering writeTokenHash or wrong proof fails
+  await assertSucceeds(
+    vaultRef.update({
+      writeProof,
+      updatedAtMs: Date.now() + 1000,
+      lastDeviceLabel: "Kuro Linux Desktop",
+    })
+  );
+  await assertFails(
+    vaultRef.update({
+      writeTokenHash: wrongTokenHash,
+      writeProof: wrongProof,
+      updatedAtMs: Date.now() + 2000,
+      lastDeviceLabel: "Hijacker",
+    })
+  );
+  await assertFails(vaultRef.delete());
+
+  // 6. Encrypted subcollections (library, progress, bookmarks) enforce writeProof and size caps
+  const libDoc = vaultRef.collection("library").doc("lib_0123456789abcdef01234567");
+  await assertSucceeds(
+    libDoc.set({
+      schemaVersion: 1,
+      writeProof,
+      ciphertextB64: "U2FsdGVkX19lbmNyeXB0ZWRsaWJyYXJ5aXRlbQ==",
+      ivB64: "MTIzNDU2Nzg5MDEy",
+      updatedAtMs: Date.now(),
+      deleted: false,
+    })
+  );
+
+  // Wrong writeProof rejected on subcollection write
+  await assertFails(
+    vaultRef.collection("progress").doc("prg_0123456789abcdef01234567").set({
+      schemaVersion: 1,
+      writeProof: wrongProof,
+      ciphertextB64: "U2FsdGVkX19wcm9ncmVzcw==",
+      ivB64: "MTIzNDU2Nzg5MDEy",
+      updatedAtMs: Date.now(),
+      deleted: false,
+    })
+  );
+
+  // Oversized ciphertext (> 16384 chars) rejected
+  await assertFails(
+    vaultRef.collection("bookmarks").doc("bmk_0123456789abcdef01234567").set({
+      schemaVersion: 1,
+      writeProof,
+      ciphertextB64: "A".repeat(16385),
+      ivB64: "MTIzNDU2Nzg5MDEy",
+      updatedAtMs: Date.now(),
+      deleted: false,
+    })
+  );
+
+  // Valid progress & bookmark writes + subcollection list reads succeed
+  await assertSucceeds(
+    vaultRef.collection("progress").doc("prg_0123456789abcdef01234567").set({
+      schemaVersion: 1,
+      writeProof,
+      ciphertextB64: "U2FsdGVkX19wcm9ncmVzcw==",
+      ivB64: "MTIzNDU2Nzg5MDEy",
+      updatedAtMs: Date.now(),
+      deleted: false,
+    })
+  );
+  await assertSucceeds(
+    vaultRef.collection("bookmarks").doc("bmk_0123456789abcdef01234567").set({
+      schemaVersion: 1,
+      writeProof,
+      ciphertextB64: "U2FsdGVkX19ib29rbWFyaw==",
+      ivB64: "MTIzNDU2Nzg5MDEy",
+      updatedAtMs: Date.now(),
+      deleted: false,
+    })
+  );
+  await assertSucceeds(vaultRef.collection("library").get());
+  await assertSucceeds(vaultRef.collection("progress").get());
+  await assertSucceeds(vaultRef.collection("bookmarks").get());
+  await assertFails(libDoc.delete());
+});
+
+

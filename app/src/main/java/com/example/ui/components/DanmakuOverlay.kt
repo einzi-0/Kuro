@@ -46,6 +46,19 @@ object DanmakuLaneScheduler {
         config: DanmakuConfig
     ): List<ScheduledDanmakuItem> {
         if (!config.enabled || comments.isEmpty()) return emptyList()
+        return scheduleVisiblePreSorted(
+            sortedComments = comments.sortedBy { it.timeMs },
+            playbackPositionMs = playbackPositionMs,
+            config = config
+        )
+    }
+
+    fun scheduleVisiblePreSorted(
+        sortedComments: List<DanmakuComment>,
+        playbackPositionMs: Long,
+        config: DanmakuConfig
+    ): List<ScheduledDanmakuItem> {
+        if (!config.enabled || sortedComments.isEmpty()) return emptyList()
         val maxLanes = config.maxLanes.coerceIn(2, 10)
         val scrollWindowMs = (BASE_SCROLL_DURATION_MS / config.speedMultiplier.coerceIn(0.5f, 2f)).toLong()
         val pinnedWindowMs = BASE_PINNED_DURATION_MS
@@ -56,9 +69,8 @@ object DanmakuLaneScheduler {
         val bottomLaneFreeAt = LongArray(maxLanes) { Long.MIN_VALUE }
 
         val active = mutableListOf<ScheduledDanmakuItem>()
-        val sorted = comments.sortedBy { it.timeMs }
 
-        for (c in sorted) {
+        for (c in sortedComments) {
             val mode = DanmakuMode.fromRaw(c.mode)
             val durationMs = if (mode == DanmakuMode.SCROLL) scrollWindowMs else pinnedWindowMs
             if (c.timeMs > playbackPositionMs) break
@@ -85,7 +97,6 @@ object DanmakuLaneScheduler {
                 }
             }
             if (chosenLane == -1) {
-                // Pick the lane that frees up earliest
                 chosenLane = laneArray.indices.minByOrNull { laneArray[it] } ?: 0
             }
             laneArray[chosenLane] = c.timeMs + safeGapMs
@@ -109,7 +120,7 @@ object DanmakuLaneScheduler {
 
 /**
  * 120fps Hardware-Accelerated Danmaku Timed Bullet Comment Overlay.
- * Translates items strictly in GPU `graphicsLayer` pass for zero layout thrashing.
+ * Pre-sorts comments once per collection change and translates items strictly in GPU `graphicsLayer`.
  */
 @Composable
 fun DanmakuOverlay(
@@ -120,8 +131,9 @@ fun DanmakuOverlay(
 ) {
     if (!config.enabled || comments.isEmpty()) return
 
-    val visibleItems = remember(comments, playbackPositionMs / 32L, config) {
-        DanmakuLaneScheduler.scheduleVisible(comments, playbackPositionMs, config)
+    val sortedComments = remember(comments) { comments.sortedBy { it.timeMs } }
+    val visibleItems = remember(sortedComments, playbackPositionMs / 32L, config) {
+        DanmakuLaneScheduler.scheduleVisiblePreSorted(sortedComments, playbackPositionMs, config)
     }
     if (visibleItems.isEmpty()) return
 

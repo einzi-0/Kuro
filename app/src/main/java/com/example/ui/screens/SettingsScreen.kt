@@ -1,14 +1,12 @@
 package com.example.ui.screens
 
 import androidx.compose.animation.AnimatedContent
-import androidx.compose.animation.core.Spring
-import androidx.compose.animation.core.spring
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -25,9 +23,11 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.AutoFixHigh
@@ -70,10 +70,15 @@ import com.example.data.model.VideoAspectMode
 import com.example.data.model.VideoLutPreset
 import com.example.ui.components.CloudBucketBrowserSheet
 import com.example.ui.components.ColorSwatchRow
-import com.example.ui.components.GlassCard
+import com.example.ui.components.KuroBadge
+import com.example.ui.components.KuroEmptyState
+import com.example.ui.components.KuroLottieVisual
+import com.example.ui.components.KuroSurfaceCard
 import com.example.ui.components.StorageProfileEditorSheet
 import com.example.ui.components.SubtitleLivePreviewBox
 import com.example.ui.components.kuroBounceClick
+import com.example.ui.theme.KuroMotion
+import com.example.ui.theme.LocalBottomChromePadding
 import com.example.viewmodel.KuroViewModel
 
 private enum class StudioTab(val label: String) {
@@ -90,6 +95,7 @@ fun SettingsScreen(
     viewModel: KuroViewModel,
     onOpenPlayer: () -> Unit
 ) {
+    val scheme = MaterialTheme.colorScheme
     val prefs by viewModel.prefs.collectAsStateWithLifecycle()
     val storageProfiles by viewModel.storageProfiles.collectAsStateWithLifecycle()
     val bucketObjects by viewModel.bucketObjects.collectAsStateWithLifecycle()
@@ -100,6 +106,9 @@ fun SettingsScreen(
     var editingProfile by remember { mutableStateOf<StorageProfile?>(null) }
     var showCreateProfileSheet by remember { mutableStateOf(false) }
     var browsingProfile by remember { mutableStateOf<StorageProfile?>(null) }
+
+    val measuredChrome = LocalBottomChromePadding.current
+    val bottomPadding = (if (measuredChrome > 0.dp) measuredChrome else 104.dp) + 32.dp
 
     Column(
         modifier = Modifier
@@ -114,7 +123,7 @@ fun SettingsScreen(
             modifier = Modifier.padding(horizontal = 20.dp, vertical = 12.dp)
         )
 
-        // Clean Categorized Pill Tabs (eliminates settings congestion)
+        // Quiet Borderless Tonal Pill Strip
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -123,12 +132,32 @@ fun SettingsScreen(
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             StudioTab.entries.forEach { tab ->
-                FilterChip(
-                    selected = activeTab == tab,
-                    onClick = { activeTab = tab },
-                    label = { Text(tab.label) },
-                    modifier = Modifier.testTag("studio_tab_${tab.name.lowercase()}")
+                val selected = activeTab == tab
+                val bg by animateColorAsState(
+                    targetValue = if (selected) scheme.primary else scheme.surfaceContainerLow,
+                    animationSpec = KuroMotion.fastTween(),
+                    label = "studio_tab_bg_${tab.name}"
                 )
+                val fg by animateColorAsState(
+                    targetValue = if (selected) scheme.onPrimary else scheme.onSurface,
+                    animationSpec = KuroMotion.fastTween(),
+                    label = "studio_tab_fg_${tab.name}"
+                )
+                Surface(
+                    shape = CircleShape,
+                    color = bg,
+                    modifier = Modifier
+                        .kuroBounceClick(pressedScale = 0.94f) { activeTab = tab }
+                        .testTag("studio_tab_${tab.name.lowercase()}")
+                ) {
+                    Text(
+                        text = tab.label,
+                        style = MaterialTheme.typography.labelLarge,
+                        color = fg,
+                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp)
+                    )
+                }
             }
         }
 
@@ -136,73 +165,81 @@ fun SettingsScreen(
             targetState = activeTab,
             transitionSpec = {
                 val dir = if (targetState.ordinal >= initialState.ordinal) 1 else -1
-                (fadeIn(spring(stiffness = Spring.StiffnessMediumLow)) +
-                    slideInHorizontally(spring(stiffness = Spring.StiffnessMediumLow)) { dir * it / 8 }) togetherWith
-                    (fadeOut(spring(stiffness = Spring.StiffnessMedium)) +
-                        slideOutHorizontally(spring(stiffness = Spring.StiffnessMedium)) { -dir * it / 8 })
+                (fadeIn(KuroMotion.standardTween()) +
+                    slideInHorizontally(KuroMotion.spatialSpring()) { dir * it / 10 }) togetherWith
+                    (fadeOut(KuroMotion.fastTween()) +
+                        slideOutHorizontally(KuroMotion.spatialSpring()) { -dir * it / 10 })
             },
             label = "studio_tab_transition",
             modifier = Modifier.weight(1f)
         ) { tab ->
-            Column(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .verticalScroll(rememberScrollState())
-                    .padding(horizontal = 20.dp, vertical = 12.dp),
+            LazyColumn(
+                modifier = Modifier.fillMaxSize(),
+                contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 12.dp, bottom = bottomPadding),
                 verticalArrangement = Arrangement.spacedBy(14.dp)
             ) {
                 when (tab) {
                     StudioTab.STORAGE -> {
-                        GlassCard(modifier = Modifier.fillMaxWidth(), contentPadding = PaddingValues(16.dp)) {
-                            Text("Universal Cloud Sources", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-                            Spacer(Modifier.height(4.dp))
-                            Text(
-                                "Cloudflare R2, AWS S3, DigitalOcean Spaces, Backblaze B2, Wasabi, MinIO & Workers — keys encrypted in Android Keystore.",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                            Spacer(Modifier.height(12.dp))
-                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                                Button(
-                                    onClick = {
-                                        editingProfile = null
-                                        showCreateProfileSheet = true
-                                    },
-                                    modifier = Modifier.weight(1.2f).testTag("add_storage_profile_button")
-                                ) {
-                                    Icon(Icons.Rounded.Add, null, modifier = Modifier.size(18.dp))
-                                    Spacer(Modifier.width(6.dp))
-                                    Text("Add Source")
-                                }
-                                OutlinedButton(
-                                    enabled = !isScanningCloud && storageProfiles.isNotEmpty(),
-                                    onClick = { viewModel.scanCloudBucketsNow() },
-                                    modifier = Modifier.weight(1f).testTag("settings_scan_buckets_button")
-                                ) {
-                                    Icon(Icons.Rounded.CloudSync, null, modifier = Modifier.size(18.dp))
-                                    Spacer(Modifier.width(6.dp))
-                                    Text(if (isScanningCloud) "Scanning…" else "Scan Now")
+                        item(key = "storage_header") {
+                            KuroSurfaceCard(modifier = Modifier.fillMaxWidth()) {
+                                Text("Universal Cloud Sources", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                                Spacer(Modifier.height(4.dp))
+                                Text(
+                                    "Cloudflare R2, AWS S3, DigitalOcean Spaces, Backblaze B2, Wasabi, MinIO & Workers — keys encrypted in Android Keystore.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = scheme.onSurfaceVariant
+                                )
+                                Spacer(Modifier.height(12.dp))
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                                    Button(
+                                        onClick = {
+                                            editingProfile = null
+                                            showCreateProfileSheet = true
+                                        },
+                                        modifier = Modifier
+                                            .weight(1.2f)
+                                            .testTag("add_storage_profile_button")
+                                    ) {
+                                        Icon(Icons.Rounded.Add, null, modifier = Modifier.size(18.dp))
+                                        Spacer(Modifier.width(6.dp))
+                                        Text("Add Source")
+                                    }
+                                    OutlinedButton(
+                                        enabled = !isScanningCloud && storageProfiles.isNotEmpty(),
+                                        onClick = { viewModel.scanCloudBucketsNow() },
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .testTag("settings_scan_buckets_button")
+                                    ) {
+                                        Icon(Icons.Rounded.CloudSync, null, modifier = Modifier.size(18.dp))
+                                        Spacer(Modifier.width(6.dp))
+                                        Text(if (isScanningCloud) "Scanning…" else "Scan Now")
+                                    }
                                 }
                             }
                         }
 
-                        SettingsSwitchCard(
-                            title = "Background Cloud Auto-Indexer",
-                            subtitle = "Automatically scan S3 / R2 buckets every 6h for new episodes in Library Updates",
-                            checked = prefs.autoIndexCloudEnabled,
-                            onCheckedChange = { viewModel.setAutoIndexCloudEnabled(it) }
-                        )
+                        item(key = "auto_index_switch") {
+                            SettingsSwitchCard(
+                                title = "Background Cloud Auto-Indexer",
+                                subtitle = "Scan S3 / R2 buckets every 6h for new episodes in Library Updates",
+                                checked = prefs.autoIndexCloudEnabled,
+                                onCheckedChange = { viewModel.setAutoIndexCloudEnabled(it) }
+                            )
+                        }
 
                         if (storageProfiles.isEmpty()) {
-                            GlassCard(modifier = Modifier.fillMaxWidth(), contentPadding = PaddingValues(18.dp)) {
-                                Text(
-                                    "No storage profiles added yet. Tap Add Source above to configure Cloudflare R2, S3, DigitalOcean Spaces, Backblaze B2, Wasabi, or MinIO directly in-app.",
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
+                            item(key = "storage_empty") {
+                                KuroSurfaceCard(modifier = Modifier.fillMaxWidth(), contentPadding = PaddingValues(8.dp)) {
+                                    KuroEmptyState(
+                                        title = "No Cloud Buckets Linked",
+                                        body = "Add Cloudflare R2, AWS S3, Spaces, B2, Wasabi, or MinIO to stream & auto-index directly in-app.",
+                                        lottie = KuroLottieVisual.EMPTY_STATE
+                                    )
+                                }
                             }
                         } else {
-                            storageProfiles.forEach { profile ->
+                            items(storageProfiles, key = { "sp_${it.id}" }) { profile ->
                                 StorageProfileCard(
                                     profile = profile,
                                     onSetDefault = { viewModel.setDefaultStorageProfile(profile.id) },
@@ -220,264 +257,315 @@ fun SettingsScreen(
                             }
                         }
 
-                        // Optional Legacy VPS / P2P Bridge Card
-                        var vpsUrl by remember(prefs.serverConfig.vpsBaseUrl) { mutableStateOf(prefs.serverConfig.vpsBaseUrl) }
-                        var p2pUrl by remember(prefs.serverConfig.p2pBridgeUrl) { mutableStateOf(prefs.serverConfig.p2pBridgeUrl) }
-                        GlassCard(modifier = Modifier.fillMaxWidth(), contentPadding = PaddingValues(16.dp)) {
-                            Text("Optional VPS & P2P Relay", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
-                            Spacer(Modifier.height(8.dp))
-                            OutlinedTextField(
-                                value = vpsUrl,
-                                onValueChange = { vpsUrl = it },
-                                label = { Text("VPS Transcode Base URL") },
-                                singleLine = true,
-                                modifier = Modifier.fillMaxWidth()
-                            )
-                            Spacer(Modifier.height(8.dp))
-                            OutlinedTextField(
-                                value = p2pUrl,
-                                onValueChange = { p2pUrl = it },
-                                label = { Text("P2P / Magnet Stream Bridge URL") },
-                                singleLine = true,
-                                modifier = Modifier.fillMaxWidth()
-                            )
-                            Spacer(Modifier.height(10.dp))
-                            OutlinedButton(
-                                onClick = {
-                                    viewModel.saveServerConfig(
-                                        prefs.serverConfig.copy(vpsBaseUrl = vpsUrl, p2pBridgeUrl = p2pUrl)
-                                    )
-                                },
-                                modifier = Modifier.fillMaxWidth()
-                            ) { Text("Save Relay URLs") }
+                        item(key = "relay_card") {
+                            var vpsUrl by remember(prefs.serverConfig.vpsBaseUrl) { mutableStateOf(prefs.serverConfig.vpsBaseUrl) }
+                            var p2pUrl by remember(prefs.serverConfig.p2pBridgeUrl) { mutableStateOf(prefs.serverConfig.p2pBridgeUrl) }
+                            KuroSurfaceCard(modifier = Modifier.fillMaxWidth()) {
+                                Text("Optional VPS & P2P Relay", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                                Spacer(Modifier.height(8.dp))
+                                OutlinedTextField(
+                                    value = vpsUrl,
+                                    onValueChange = { vpsUrl = it },
+                                    label = { Text("VPS Transcode Base URL") },
+                                    singleLine = true,
+                                    shape = RoundedCornerShape(14.dp),
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+                                Spacer(Modifier.height(8.dp))
+                                OutlinedTextField(
+                                    value = p2pUrl,
+                                    onValueChange = { p2pUrl = it },
+                                    label = { Text("P2P / Magnet Stream Bridge URL") },
+                                    singleLine = true,
+                                    shape = RoundedCornerShape(14.dp),
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+                                Spacer(Modifier.height(10.dp))
+                                OutlinedButton(
+                                    onClick = {
+                                        viewModel.saveServerConfig(
+                                            prefs.serverConfig.copy(vpsBaseUrl = vpsUrl, p2pBridgeUrl = p2pUrl)
+                                        )
+                                    },
+                                    modifier = Modifier.fillMaxWidth()
+                                ) { Text("Save Relay URLs") }
+                            }
                         }
                     }
 
                     StudioTab.PLAYBACK -> {
-                        SettingsSwitchCard(
-                            title = "Auto-Rotate Video Player",
-                            subtitle = "Portrait across app → Landscape when video opens → Portrait on close",
-                            checked = prefs.autoRotateVideo,
-                            onCheckedChange = { viewModel.setAutoRotateVideo(it) }
-                        )
-                        SettingsSwitchCard(
-                            title = "Auto-Skip OP / ED / Recap",
-                            subtitle = "Uses native MKV chapters & AniSkip v2 with a 3s cancelable countdown pill",
-                            checked = prefs.autoSkipOpEdEnabled,
-                            onCheckedChange = { viewModel.setAutoSkipOpEdEnabled(it) }
-                        )
-                        SettingsSwitchCard(
-                            title = "Vault Downloads on Wi-Fi Only",
-                            subtitle = "Restricts background KRV2 AES-GCM offline caching to unmetered Wi-Fi",
-                            checked = prefs.vaultWifiOnly,
-                            onCheckedChange = { viewModel.setVaultWifiOnly(it) }
-                        )
-                        SettingsSwitchCard(
-                            title = "Hardware Video Decoding",
-                            subtitle = "Zero-drop GPU playback for 4K / 10-bit HEVC",
-                            checked = prefs.hardwareAcceleration,
-                            onCheckedChange = { viewModel.setHardwareAcceleration(it) }
-                        )
-                        SettingsSwitchCard(
-                            title = "Low-End Device Optimizer",
-                            subtitle = "Leaner buffers & simplified effects for budget devices",
-                            checked = prefs.lowEndMode,
-                            onCheckedChange = { viewModel.setLowEndMode(it) }
-                        )
-                        SettingsSwitchCard(
-                            title = "Tactile Haptic Feedback",
-                            subtitle = "Micro-haptics on double-tap seeks, hold-2x & swipe gestures",
-                            checked = prefs.hapticsEnabled,
-                            onCheckedChange = { viewModel.setHapticsEnabled(it) }
-                        )
-
-                        GlassCard(modifier = Modifier.fillMaxWidth(), contentPadding = PaddingValues(16.dp)) {
-                            Text("Default Cinematic Video LUT", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
-                            Spacer(Modifier.height(8.dp))
-                            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                VideoLutPreset.entries.forEach { lut ->
-                                    FilterChip(
-                                        selected = prefs.videoLutPreset == lut,
-                                        onClick = { viewModel.setVideoLutPreset(lut) },
-                                        label = { Text(lut.label) }
-                                    )
-                                }
+                        item(key = "playback_switches") {
+                            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                SettingsSwitchCard(
+                                    title = "Auto-Rotate Video Player",
+                                    subtitle = "Portrait across app → Landscape on video open → Portrait on close",
+                                    checked = prefs.autoRotateVideo,
+                                    onCheckedChange = { viewModel.setAutoRotateVideo(it) }
+                                )
+                                SettingsSwitchCard(
+                                    title = "Auto-Skip OP / ED / Recap",
+                                    subtitle = "Uses native MKV chapters & AniSkip v2 with a 3s cancelable pill",
+                                    checked = prefs.autoSkipOpEdEnabled,
+                                    onCheckedChange = { viewModel.setAutoSkipOpEdEnabled(it) }
+                                )
+                                SettingsSwitchCard(
+                                    title = "Vault Downloads on Wi-Fi Only",
+                                    subtitle = "Restricts background KRV2 AES-GCM offline caching to unmetered Wi-Fi",
+                                    checked = prefs.vaultWifiOnly,
+                                    onCheckedChange = { viewModel.setVaultWifiOnly(it) }
+                                )
+                                SettingsSwitchCard(
+                                    title = "Hardware Video Decoding",
+                                    subtitle = "Zero-drop GPU playback for 4K / 10-bit HEVC",
+                                    checked = prefs.hardwareAcceleration,
+                                    onCheckedChange = { viewModel.setHardwareAcceleration(it) }
+                                )
+                                SettingsSwitchCard(
+                                    title = "Low-End Device Optimizer",
+                                    subtitle = "Leaner buffers, pauses decorative Lottie/glow animations",
+                                    checked = prefs.lowEndMode,
+                                    onCheckedChange = { viewModel.setLowEndMode(it) }
+                                )
+                                SettingsSwitchCard(
+                                    title = "Tactile Haptic Feedback",
+                                    subtitle = "Micro-haptics on seeks, hold-2x & swipe gestures",
+                                    checked = prefs.hapticsEnabled,
+                                    onCheckedChange = { viewModel.setHapticsEnabled(it) }
+                                )
                             }
-                            Spacer(Modifier.height(14.dp))
-                            Text("Default Aspect & Cropping", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
-                            Spacer(Modifier.height(8.dp))
-                            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                VideoAspectMode.entries.forEach { mode ->
-                                    FilterChip(
-                                        selected = prefs.defaultAspectMode == mode,
-                                        onClick = { viewModel.setAspectMode(mode) },
-                                        label = { Text(mode.label) }
-                                    )
-                                }
-                            }
-                            Spacer(Modifier.height(12.dp))
-                            Text("Manual Intro Skip Duration: +${prefs.introSkipSeconds}s", style = MaterialTheme.typography.labelLarge)
-                            Slider(
-                                value = prefs.introSkipSeconds.toFloat(),
-                                onValueChange = { viewModel.setIntroSkipSeconds(it.toInt()) },
-                                valueRange = 30f..150f
-                            )
                         }
 
-                        GlassCard(modifier = Modifier.fillMaxWidth(), contentPadding = PaddingValues(16.dp)) {
-                            Text("Audio Equalizer & Night Boost", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
-                            Spacer(Modifier.height(8.dp))
-                            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                AudioEqPreset.entries.forEach { preset ->
-                                    FilterChip(
-                                        selected = prefs.audioEqPreset == preset,
-                                        onClick = { viewModel.setAudioEqPreset(preset) },
-                                        label = { Text(preset.label) }
-                                    )
+                        item(key = "playback_lut_aspect") {
+                            KuroSurfaceCard(modifier = Modifier.fillMaxWidth()) {
+                                Text("Default Cinematic Video LUT", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                                Spacer(Modifier.height(8.dp))
+                                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    VideoLutPreset.entries.forEach { lut ->
+                                        FilterChip(
+                                            selected = prefs.videoLutPreset == lut,
+                                            onClick = { viewModel.setVideoLutPreset(lut) },
+                                            label = { Text(lut.label) }
+                                        )
+                                    }
                                 }
+                                Spacer(Modifier.height(14.dp))
+                                Text("Default Aspect & Cropping", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                                Spacer(Modifier.height(8.dp))
+                                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    VideoAspectMode.entries.forEach { mode ->
+                                        FilterChip(
+                                            selected = prefs.defaultAspectMode == mode,
+                                            onClick = { viewModel.setAspectMode(mode) },
+                                            label = { Text(mode.label) }
+                                        )
+                                    }
+                                }
+                                Spacer(Modifier.height(12.dp))
+                                Text(
+                                    "Manual Intro Skip Duration: +${prefs.introSkipSeconds}s",
+                                    style = MaterialTheme.typography.labelLarge.copy(fontFeatureSettings = "tnum")
+                                )
+                                Slider(
+                                    value = prefs.introSkipSeconds.toFloat(),
+                                    onValueChange = { viewModel.setIntroSkipSeconds(it.toInt()) },
+                                    valueRange = 30f..150f
+                                )
                             }
-                            Spacer(Modifier.height(10.dp))
-                            Text("Night Volume Boost: ${prefs.nightVolumeBoostPercent}%", style = MaterialTheme.typography.labelLarge)
-                            Slider(
-                                value = prefs.nightVolumeBoostPercent.toFloat(),
-                                onValueChange = { viewModel.setVolumeBoostPercent(it.toInt()) },
-                                valueRange = 100f..200f
-                            )
+                        }
+
+                        item(key = "playback_audio_eq") {
+                            KuroSurfaceCard(modifier = Modifier.fillMaxWidth()) {
+                                Text("Audio Equalizer & Night Boost", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                                Spacer(Modifier.height(8.dp))
+                                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    AudioEqPreset.entries.forEach { preset ->
+                                        FilterChip(
+                                            selected = prefs.audioEqPreset == preset,
+                                            onClick = { viewModel.setAudioEqPreset(preset) },
+                                            label = { Text(preset.label) }
+                                        )
+                                    }
+                                }
+                                Spacer(Modifier.height(10.dp))
+                                Text(
+                                    "Night Volume Boost: ${prefs.nightVolumeBoostPercent}%",
+                                    style = MaterialTheme.typography.labelLarge.copy(fontFeatureSettings = "tnum")
+                                )
+                                Slider(
+                                    value = prefs.nightVolumeBoostPercent.toFloat(),
+                                    onValueChange = { viewModel.setVolumeBoostPercent(it.toInt()) },
+                                    valueRange = 100f..200f
+                                )
+                            }
                         }
                     }
 
                     StudioTab.SUBTITLES -> {
                         val style = prefs.subtitleStyle
-                        SubtitleLivePreviewBox(styleConfig = style)
-
-                        SettingsSwitchCard(
-                            title = "Danmaku Timed Bullet Comments",
-                            subtitle = "120fps scrolling live comments overlay inside Theater & Watch Parties",
-                            checked = prefs.danmakuConfig.enabled,
-                            onCheckedChange = {
-                                viewModel.saveDanmakuConfig(prefs.danmakuConfig.copy(enabled = it))
-                            }
-                        )
-
-                        GlassCard(modifier = Modifier.fillMaxWidth(), contentPadding = PaddingValues(16.dp)) {
-                            Text("ASS Board, Sign & Vector Layout Mode", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
-                            Spacer(Modifier.height(8.dp))
-                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                AssOverrideMode.entries.forEach { mode ->
-                                    val selected = style.assOverrideMode == mode
-                                    Surface(
-                                        shape = RoundedCornerShape(12.dp),
-                                        color = if (selected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
-                                        border = BorderStroke(1.dp, if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant),
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .clickable { viewModel.updateSubtitleStyle(style.copy(assOverrideMode = mode)) }
-                                    ) {
-                                        Column(modifier = Modifier.padding(12.dp)) {
-                                            Text(mode.label, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
-                                            Text(mode.description, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        item(key = "sub_preview") {
+                            SubtitleLivePreviewBox(styleConfig = style)
+                        }
+                        item(key = "sub_danmaku") {
+                            SettingsSwitchCard(
+                                title = "Danmaku Timed Bullet Comments",
+                                subtitle = "120fps scrolling live comments overlay inside Theater & Watch Parties",
+                                checked = prefs.danmakuConfig.enabled,
+                                onCheckedChange = {
+                                    viewModel.saveDanmakuConfig(prefs.danmakuConfig.copy(enabled = it))
+                                }
+                            )
+                        }
+                        item(key = "sub_ass_mode") {
+                            KuroSurfaceCard(modifier = Modifier.fillMaxWidth()) {
+                                Text("ASS Board, Sign & Vector Layout Mode", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                                Spacer(Modifier.height(10.dp))
+                                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    AssOverrideMode.entries.forEach { mode ->
+                                        val selected = style.assOverrideMode == mode
+                                        Surface(
+                                            shape = RoundedCornerShape(14.dp),
+                                            color = if (selected) scheme.primaryContainer else scheme.surfaceContainerHigh,
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .clickable { viewModel.updateSubtitleStyle(style.copy(assOverrideMode = mode)) }
+                                        ) {
+                                            Column(modifier = Modifier.padding(12.dp)) {
+                                                Text(
+                                                    mode.label,
+                                                    style = MaterialTheme.typography.labelLarge,
+                                                    color = if (selected) scheme.onPrimaryContainer else scheme.onSurface,
+                                                    fontWeight = FontWeight.Bold
+                                                )
+                                                Text(
+                                                    mode.description,
+                                                    style = MaterialTheme.typography.bodySmall,
+                                                    color = scheme.onSurfaceVariant
+                                                )
+                                            }
                                         }
                                     }
                                 }
                             }
                         }
-
-                        GlassCard(modifier = Modifier.fillMaxWidth(), contentPadding = PaddingValues(16.dp)) {
-                            Text("Typography & Borders", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
-                            Spacer(Modifier.height(8.dp))
-                            Row(
-                                modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
-                                SubtitleFontOption.entries.forEach { f ->
-                                    FilterChip(
-                                        selected = style.fontOption == f,
-                                        onClick = { viewModel.updateSubtitleStyle(style.copy(fontOption = f)) },
-                                        label = { Text(f.label) }
-                                    )
+                        item(key = "sub_typography") {
+                            KuroSurfaceCard(modifier = Modifier.fillMaxWidth()) {
+                                Text("Typography & Borders", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                                Spacer(Modifier.height(8.dp))
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .horizontalScroll(rememberScrollState()),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    SubtitleFontOption.entries.forEach { f ->
+                                        FilterChip(
+                                            selected = style.fontOption == f,
+                                            onClick = { viewModel.updateSubtitleStyle(style.copy(fontOption = f)) },
+                                            label = { Text(f.label) }
+                                        )
+                                    }
                                 }
+                                Spacer(Modifier.height(12.dp))
+                                Text("Font Size: ${style.fontSizeSp.toInt()} sp", style = MaterialTheme.typography.labelLarge.copy(fontFeatureSettings = "tnum"))
+                                Slider(value = style.fontSizeSp, onValueChange = { viewModel.updateSubtitleStyle(style.copy(fontSizeSp = it)) }, valueRange = 12f..38f)
+
+                                Text("Border Width: ${String.format("%.1f", style.outlineWidthDp)} dp", style = MaterialTheme.typography.labelLarge.copy(fontFeatureSettings = "tnum"))
+                                Slider(
+                                    value = style.outlineWidthDp,
+                                    onValueChange = { viewModel.updateSubtitleStyle(style.copy(outlineWidthDp = it, outlineEnabled = it > 0.1f)) },
+                                    valueRange = 0f..5f
+                                )
+
+                                Text("Shadow Depth: ${String.format("%.1f", style.shadowDepthDp)} dp", style = MaterialTheme.typography.labelLarge.copy(fontFeatureSettings = "tnum"))
+                                Slider(value = style.shadowDepthDp, onValueChange = { viewModel.updateSubtitleStyle(style.copy(shadowDepthDp = it)) }, valueRange = 0f..5f)
+
+                                Text("Background Box Opacity: ${(style.backgroundOpacity * 100).toInt()}%", style = MaterialTheme.typography.labelLarge.copy(fontFeatureSettings = "tnum"))
+                                Slider(value = style.backgroundOpacity, onValueChange = { viewModel.updateSubtitleStyle(style.copy(backgroundOpacity = it)) }, valueRange = 0f..0.9f)
+
+                                Text("Bottom Margin: ${style.bottomPaddingDp.toInt()} dp", style = MaterialTheme.typography.labelLarge.copy(fontFeatureSettings = "tnum"))
+                                Slider(value = style.bottomPaddingDp, onValueChange = { viewModel.updateSubtitleStyle(style.copy(bottomPaddingDp = it)) }, valueRange = 4f..110f)
+
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Text("Bold Subtitles", style = MaterialTheme.typography.labelLarge)
+                                    Switch(checked = style.boldText, onCheckedChange = { viewModel.updateSubtitleStyle(style.copy(boldText = it)) })
+                                }
+
+                                Spacer(Modifier.height(10.dp))
+                                ColorSwatchRow(
+                                    title = "Text Color",
+                                    selectedArgb = style.textColorArgb,
+                                    onSelect = { argb -> viewModel.updateSubtitleStyle(style.copy(textColorArgb = argb)) }
+                                )
+                                Spacer(Modifier.height(12.dp))
+                                ColorSwatchRow(
+                                    title = "Border / Outline Color",
+                                    selectedArgb = style.outlineColorArgb,
+                                    onSelect = { argb -> viewModel.updateSubtitleStyle(style.copy(outlineColorArgb = argb)) }
+                                )
                             }
-                            Spacer(Modifier.height(10.dp))
-                            Text("Font Size: ${style.fontSizeSp.toInt()} sp", style = MaterialTheme.typography.labelLarge)
-                            Slider(value = style.fontSizeSp, onValueChange = { viewModel.updateSubtitleStyle(style.copy(fontSizeSp = it)) }, valueRange = 12f..38f)
-
-                            Text("Border Width: ${String.format("%.1f", style.outlineWidthDp)} dp", style = MaterialTheme.typography.labelLarge)
-                            Slider(
-                                value = style.outlineWidthDp,
-                                onValueChange = { viewModel.updateSubtitleStyle(style.copy(outlineWidthDp = it, outlineEnabled = it > 0.1f)) },
-                                valueRange = 0f..5f
-                            )
-
-                            Text("Shadow Depth: ${String.format("%.1f", style.shadowDepthDp)} dp", style = MaterialTheme.typography.labelLarge)
-                            Slider(value = style.shadowDepthDp, onValueChange = { viewModel.updateSubtitleStyle(style.copy(shadowDepthDp = it)) }, valueRange = 0f..5f)
-
-                            Text("Background Box Opacity: ${(style.backgroundOpacity * 100).toInt()}%", style = MaterialTheme.typography.labelLarge)
-                            Slider(value = style.backgroundOpacity, onValueChange = { viewModel.updateSubtitleStyle(style.copy(backgroundOpacity = it)) }, valueRange = 0f..0.9f)
-
-                            Text("Bottom Margin: ${style.bottomPaddingDp.toInt()} dp", style = MaterialTheme.typography.labelLarge)
-                            Slider(value = style.bottomPaddingDp, onValueChange = { viewModel.updateSubtitleStyle(style.copy(bottomPaddingDp = it)) }, valueRange = 4f..110f)
-
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.SpaceBetween
-                            ) {
-                                Text("Bold Subtitles", style = MaterialTheme.typography.labelLarge)
-                                Switch(checked = style.boldText, onCheckedChange = { viewModel.updateSubtitleStyle(style.copy(boldText = it)) })
-                            }
-
-                            Spacer(Modifier.height(10.dp))
-                            ColorSwatchRow(
-                                title = "Text Color",
-                                selectedArgb = style.textColorArgb,
-                                onSelect = { argb -> viewModel.updateSubtitleStyle(style.copy(textColorArgb = argb)) }
-                            )
-                            Spacer(Modifier.height(12.dp))
-                            ColorSwatchRow(
-                                title = "Border / Outline Color",
-                                selectedArgb = style.outlineColorArgb,
-                                onSelect = { argb -> viewModel.updateSubtitleStyle(style.copy(outlineColorArgb = argb)) }
-                            )
                         }
                     }
 
                     StudioTab.APPEARANCE -> {
-                        SettingsSwitchCard(
-                            title = "Native 120Hz / High Refresh Rate",
-                            subtitle = "Unlocks maximum display refresh rate (90/120/144Hz) for ultra-fluid motion",
-                            checked = prefs.highRefreshRateEnabled,
-                            onCheckedChange = { viewModel.setHighRefreshRateEnabled(it) }
-                        )
-                        SettingsSwitchCard(
-                            title = "Audio-Reactive Mint Glow",
-                            subtitle = "GPU draw-phase ambient glow reacting smoothly to playback rhythm",
-                            checked = prefs.audioReactiveGlow,
-                            onCheckedChange = { viewModel.setAudioReactiveGlow(it) }
-                        )
+                        item(key = "appearance_switches") {
+                            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                SettingsSwitchCard(
+                                    title = "Native 120Hz / High Refresh Rate",
+                                    subtitle = "Unlocks maximum display refresh rate (90/120/144Hz) for fluid motion",
+                                    checked = prefs.highRefreshRateEnabled,
+                                    onCheckedChange = { viewModel.setHighRefreshRateEnabled(it) }
+                                )
+                                SettingsSwitchCard(
+                                    title = "Audio-Reactive Mint Glow",
+                                    subtitle = "GPU draw-phase ambient glow reacting smoothly to playback rhythm",
+                                    checked = prefs.audioReactiveGlow,
+                                    onCheckedChange = { viewModel.setAudioReactiveGlow(it) }
+                                )
+                            }
+                        }
 
-                        Text("Theme Presets (OLED & Non-OLED LCD)", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-                        KuroThemePreset.entries.forEach { preset ->
+                        item(key = "presets_heading") {
+                            Text(
+                                "Theme Presets (OLED & Non-OLED LCD)",
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+
+                        items(KuroThemePreset.entries, key = { "preset_${it.name}" }) { preset ->
                             val selected = prefs.themePreset == preset
                             Surface(
-                                shape = RoundedCornerShape(16.dp),
-                                color = if (selected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
-                                border = BorderStroke(if (selected) 2.dp else 1.dp, if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant),
+                                shape = RoundedCornerShape(18.dp),
+                                color = if (selected) scheme.primaryContainer else scheme.surfaceContainerLow,
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .kuroBounceClick(pressedScale = 0.98f) { viewModel.setThemePreset(preset) }
                                     .testTag("theme_preset_${preset.name.lowercase()}")
                             ) {
                                 Row(
-                                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
+                                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.SpaceBetween
                                 ) {
-                                    Column {
-                                        Text(preset.label, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
-                                        Text(preset.subtitle, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            preset.label,
+                                            style = MaterialTheme.typography.titleSmall,
+                                            color = if (selected) scheme.onPrimaryContainer else scheme.onSurface,
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                        Text(
+                                            preset.subtitle,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = scheme.onSurfaceVariant
+                                        )
                                     }
                                     if (selected) {
-                                        Icon(Icons.Rounded.CheckCircle, contentDescription = "Selected", tint = MaterialTheme.colorScheme.primary)
+                                        Icon(Icons.Rounded.CheckCircle, contentDescription = "Selected", tint = scheme.primary)
                                     }
                                 }
                             }
@@ -485,29 +573,29 @@ fun SettingsScreen(
                     }
 
                     StudioTab.ABOUT -> {
-                        GlassCard(modifier = Modifier.fillMaxWidth(), contentPadding = PaddingValues(18.dp)) {
-                            Text("Kuro Media Studio", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
-                            Text("Version 1.0003 • Mint Obsidian Engine", style = MaterialTheme.typography.labelLarge)
-                            Spacer(Modifier.height(10.dp))
-                            Text(
-                                "Account-free local-first media player with MKV/AniSkip chapters, live scrub filmstrip, full ASS vector & karaoke renderer, zero-cloud Wi-Fi LAN server, seekable KRV2 AES-GCM Vault, 3-way resumable S3 uploads, and NTP-calibrated Watch Party cinema.",
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                            Spacer(Modifier.height(14.dp))
-                            Button(
-                                onClick = { viewModel.reopenSetupWizard() },
-                                modifier = Modifier.fillMaxWidth()
-                            ) {
-                                Icon(Icons.Rounded.AutoFixHigh, null, modifier = Modifier.size(18.dp))
-                                Spacer(Modifier.width(8.dp))
-                                Text("Launch Setup Wizard Again")
+                        item(key = "about_card") {
+                            KuroSurfaceCard(modifier = Modifier.fillMaxWidth(), contentPadding = PaddingValues(18.dp)) {
+                                Text("Kuro Media Studio", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold, color = scheme.primary)
+                                Text("Version 1.0004 • Editorial Tonal Cinema Engine", style = MaterialTheme.typography.labelLarge)
+                                Spacer(Modifier.height(10.dp))
+                                Text(
+                                    "Account-free local-first media player with 120Hz spring motion, MKV/AniSkip chapters, live scrub filmstrip, full ASS vector & karaoke renderer, zero-cloud Wi-Fi LAN server, seekable KRV2 AES-GCM Vault, 3-way resumable S3 uploads, NTP-calibrated Watch Parties, and Passphrase-Synced Firestore Vaults.",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = scheme.onSurfaceVariant
+                                )
+                                Spacer(Modifier.height(14.dp))
+                                Button(
+                                    onClick = { viewModel.reopenSetupWizard() },
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Icon(Icons.Rounded.AutoFixHigh, null, modifier = Modifier.size(18.dp))
+                                    Spacer(Modifier.width(8.dp))
+                                    Text("Launch Setup Wizard Again")
+                                }
                             }
                         }
                     }
                 }
-
-                Spacer(Modifier.height(130.dp))
             }
         }
     }
@@ -550,7 +638,8 @@ private fun StorageProfileCard(
     onEdit: () -> Unit,
     onDelete: () -> Unit
 ) {
-    GlassCard(modifier = Modifier.fillMaxWidth(), contentPadding = PaddingValues(14.dp)) {
+    val scheme = MaterialTheme.colorScheme
+    KuroSurfaceCard(modifier = Modifier.fillMaxWidth(), contentPadding = PaddingValues(16.dp)) {
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
@@ -559,28 +648,18 @@ private fun StorageProfileCard(
             Column(modifier = Modifier.weight(1f)) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(profile.name, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
-                    Surface(
-                        shape = RoundedCornerShape(6.dp),
-                        color = MaterialTheme.colorScheme.primaryContainer
-                    ) {
-                        Text(
-                            profile.providerType.shortBadge,
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onPrimaryContainer,
-                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
-                        )
-                    }
+                    KuroBadge(text = profile.providerType.shortBadge)
                 }
                 Text(
                     "${profile.bucketName.ifBlank { profile.endpointUrl }} • ${profile.region}",
                     style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                    color = scheme.onSurfaceVariant
                 )
                 if (profile.lastTestSummary.isNotBlank()) {
                     Text(
                         profile.lastTestSummary,
                         style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.primary
+                        color = scheme.primary
                     )
                 }
             }
@@ -588,7 +667,7 @@ private fun StorageProfileCard(
                 Icon(
                     imageVector = if (profile.isDefault) Icons.Rounded.Star else Icons.Rounded.StarOutline,
                     contentDescription = "Set default storage",
-                    tint = if (profile.isDefault) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+                    tint = if (profile.isDefault) scheme.primary else scheme.onSurfaceVariant
                 )
             }
         }
@@ -623,13 +702,20 @@ private fun SettingsSwitchCard(
     checked: Boolean,
     onCheckedChange: (Boolean) -> Unit
 ) {
-    GlassCard(modifier = Modifier.fillMaxWidth(), contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp)) {
+    KuroSurfaceCard(
+        modifier = Modifier.fillMaxWidth(),
+        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp)
+    ) {
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
-            Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+            Column(
+                modifier = Modifier
+                    .weight(1f)
+                    .padding(end = 12.dp)
+            ) {
                 Text(title, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
                 Text(subtitle, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }

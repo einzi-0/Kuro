@@ -111,11 +111,9 @@ val ReactionEmojis = listOf("🔥", "😂", "😮", "👏", "❤️", "⚡")
 
 /**
  * Adaptive Inspector Host:
- * - In landscape / wide viewports: renders a full-height 360dp scrollable right-hand drawer panel.
- * - In portrait viewports: renders a `skipPartiallyExpanded = true` full-opening ModalBottomSheet.
- * Guarantees every drawer opens completely with smooth vertical scroll and zero clipping.
+ * - In landscape / wide viewports: renders a full-height 368dp borderless tonal side drawer.
+ * - In portrait viewports: renders our Compose Unstyled [KuroBottomSheet] with smooth drag detents.
  */
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun PlayerInspectorHost(
     activePanel: PlayerPanelType?,
@@ -131,15 +129,14 @@ fun PlayerInspectorHost(
                 .fillMaxHeight()
                 .width(368.dp)
                 .testTag("player_landscape_inspector"),
-            color = MaterialTheme.colorScheme.surface.copy(alpha = 0.96f),
-            tonalElevation = 6.dp,
-            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+            color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.97f),
+            tonalElevation = 4.dp
         ) {
             Column(modifier = Modifier.fillMaxHeight()) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 10.dp),
+                        .padding(horizontal = 18.dp, vertical = 12.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
@@ -156,12 +153,12 @@ fun PlayerInspectorHost(
                         Icon(Icons.Rounded.Close, contentDescription = "Close panel")
                     }
                 }
-                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f))
                 Column(
                     modifier = Modifier
                         .weight(1f)
                         .verticalScroll(rememberScrollState())
-                        .padding(16.dp),
+                        .padding(18.dp),
                     verticalArrangement = Arrangement.spacedBy(14.dp)
                 ) {
                     content()
@@ -170,37 +167,20 @@ fun PlayerInspectorHost(
             }
         }
     } else {
-        val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-        ModalBottomSheet(
-            onDismissRequest = onDismiss,
-            sheetState = sheetState,
-            containerColor = MaterialTheme.colorScheme.surface,
+        KuroBottomSheet(
+            visible = true,
+            onDismiss = onDismiss,
+            title = activePanel.title,
             modifier = Modifier.testTag("player_portrait_sheet")
         ) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .verticalScroll(rememberScrollState())
-                    .padding(horizontal = 18.dp, vertical = 6.dp),
+                    .verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(14.dp)
             ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                    Text(
-                        text = activePanel.title,
-                        style = MaterialTheme.typography.titleLarge,
-                        fontWeight = FontWeight.Bold,
-                        color = MaterialTheme.colorScheme.primary
-                    )
-                    IconButton(onClick = onDismiss) {
-                        Icon(Icons.Rounded.Close, contentDescription = "Close sheet")
-                    }
-                }
                 content()
-                Spacer(Modifier.height(28.dp))
+                Spacer(Modifier.height(16.dp))
             }
         }
     }

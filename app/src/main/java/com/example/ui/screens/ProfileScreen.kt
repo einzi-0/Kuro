@@ -4,7 +4,7 @@ import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.foundation.BorderStroke
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -21,26 +21,32 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AutoFixHigh
 import androidx.compose.material.icons.rounded.Backup
 import androidx.compose.material.icons.rounded.CloudQueue
+import androidx.compose.material.icons.rounded.CloudSync
+import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.DarkMode
 import androidx.compose.material.icons.rounded.Edit
+import androidx.compose.material.icons.rounded.Key
+import androidx.compose.material.icons.rounded.LinkOff
 import androidx.compose.material.icons.rounded.LocalFireDepartment
 import androidx.compose.material.icons.rounded.Movie
 import androidx.compose.material.icons.rounded.PhotoLibrary
 import androidx.compose.material.icons.rounded.Restore
 import androidx.compose.material.icons.rounded.Schedule
+import androidx.compose.material.icons.rounded.Sync
 import androidx.compose.material.icons.rounded.Tonality
-import androidx.compose.material3.AlertDialog
+import androidx.compose.material.icons.rounded.Visibility
+import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material3.Button
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -56,32 +62,46 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.data.local.KuroPreferences
 import com.example.data.model.KuroThemePreset
-import com.example.ui.components.GlassCard
+import com.example.ui.components.KuroBadge
+import com.example.ui.components.KuroDialog
+import com.example.ui.components.KuroLottieAccent
+import com.example.ui.components.KuroLottieVisual
+import com.example.ui.components.KuroSurfaceCard
 import com.example.ui.components.kuroBounceClick
+import com.example.ui.theme.KuroMotion
+import com.example.ui.theme.LocalBottomChromePadding
 import com.example.viewmodel.KuroViewModel
 
 @Composable
 fun ProfileScreen(
     viewModel: KuroViewModel
 ) {
+    val scheme = MaterialTheme.colorScheme
+    val clipboard = LocalClipboardManager.current
     val prefs by viewModel.prefs.collectAsStateWithLifecycle()
     val library by viewModel.libraryItems.collectAsStateWithLifecycle()
     val storageProfiles by viewModel.storageProfiles.collectAsStateWithLifecycle()
     val bookmarks by viewModel.bookmarks.collectAsStateWithLifecycle()
+    val syncVaultState by viewModel.syncVaultState.collectAsStateWithLifecycle()
 
     val profile = prefs.profile
     var showEditDialog by remember { mutableStateOf(false) }
     var showBackupExportDialog by remember { mutableStateOf(false) }
     var showBackupImportDialog by remember { mutableStateOf(false) }
+    var showLinkPassphraseDialog by remember { mutableStateOf(false) }
+    var revealPassphrase by remember { mutableStateOf(false) }
+
     var backupPassphrase by remember { mutableStateOf("") }
     var includeStorageKeys by remember { mutableStateOf(true) }
     var pendingExportPass by remember { mutableStateOf("") }
@@ -103,262 +123,449 @@ fun ProfileScreen(
         }
     }
 
-    Column(
+    val measuredChrome = LocalBottomChromePadding.current
+    val bottomPadding = (if (measuredChrome > 0.dp) measuredChrome else 104.dp) + 32.dp
+
+    LazyColumn(
         modifier = Modifier
             .fillMaxSize()
             .statusBarsPadding()
-            .verticalScroll(rememberScrollState())
-            .padding(horizontal = 20.dp, vertical = 14.dp)
             .testTag("profile_screen_root"),
+        contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 14.dp, bottom = bottomPadding),
         verticalArrangement = Arrangement.spacedBy(16.dp)
     ) {
-        Text(
-            "Profile",
-            style = MaterialTheme.typography.headlineMedium,
-            fontWeight = FontWeight.Bold
-        )
+        item(key = "header") {
+            Text(
+                "Profile",
+                style = MaterialTheme.typography.headlineMedium,
+                fontWeight = FontWeight.Bold
+            )
+        }
 
         // Hero Profile Identity Card
-        GlassCard(
-            modifier = Modifier.fillMaxWidth(),
-            contentPadding = PaddingValues(18.dp)
-        ) {
-            Row(
+        item(key = "hero_identity") {
+            KuroSurfaceCard(
                 modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically
+                contentPadding = PaddingValues(18.dp)
             ) {
-                ProfileAvatarBadge(
-                    avatarUri = profile.avatarUri,
-                    presetId = profile.avatarPresetId,
-                    sizeDp = 74
-                )
-                Spacer(Modifier.width(16.dp))
-                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                    Text(
-                        text = profile.displayName,
-                        style = MaterialTheme.typography.titleLarge,
-                        fontWeight = FontWeight.Bold
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    ProfileAvatarBadge(
+                        avatarUri = profile.avatarUri,
+                        presetId = profile.avatarPresetId,
+                        sizeDp = 74
                     )
-                    Text(
-                        text = profile.formattedHandle,
-                        style = MaterialTheme.typography.labelLarge,
-                        color = MaterialTheme.colorScheme.primary
-                    )
-                    if (profile.bio.isNotBlank()) {
+                    Spacer(Modifier.width(16.dp))
+                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                         Text(
-                            text = profile.bio,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                            text = profile.displayName,
+                            style = MaterialTheme.typography.titleLarge,
+                            fontWeight = FontWeight.Bold
                         )
+                        Text(
+                            text = profile.formattedHandle,
+                            style = MaterialTheme.typography.labelLarge,
+                            color = scheme.primary
+                        )
+                        if (profile.bio.isNotBlank()) {
+                            Text(
+                                text = profile.bio,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = scheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                }
+                Spacer(Modifier.height(14.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
+                    Button(
+                        onClick = { showEditDialog = true },
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("edit_profile_button")
+                    ) {
+                        Icon(Icons.Rounded.Edit, null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Edit Profile")
+                    }
+                    OutlinedButton(
+                        onClick = { viewModel.reopenSetupWizard() },
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("rerun_wizard_button")
+                    ) {
+                        Icon(Icons.Rounded.AutoFixHigh, null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Setup Wizard")
                     }
                 }
             }
-            Spacer(Modifier.height(14.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
-                Button(
-                    onClick = { showEditDialog = true },
-                    modifier = Modifier.weight(1f).testTag("edit_profile_button")
+        }
+
+        // Shared Cross-Device Passphrase Sync Vault (Zero-Login E2EE Firestore Backend)
+        item(key = "cross_device_sync_vault") {
+            KuroSurfaceCard(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("sync_vault_card"),
+                contentPadding = PaddingValues(18.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
                 ) {
-                    Icon(Icons.Rounded.Edit, null, modifier = Modifier.size(18.dp))
-                    Spacer(Modifier.width(6.dp))
-                    Text("Edit Profile")
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Icon(Icons.Rounded.CloudSync, null, tint = scheme.primary)
+                        Column {
+                            Text(
+                                "Cross-Device Sync Vault",
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Text(
+                                "Zero-login E2EE Firestore sync for Library, Progress & Bookmarks",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = scheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                    if (syncVaultState.isSyncing) {
+                        KuroLottieAccent(visual = KuroLottieVisual.SYNC_PULSE, size = 32.dp, tint = scheme.primary)
+                    } else if (syncVaultState.enabled) {
+                        KuroBadge(text = "E2EE ACTIVE")
+                    }
                 }
-                OutlinedButton(
-                    onClick = { viewModel.reopenSetupWizard() },
-                    modifier = Modifier.weight(1f).testTag("rerun_wizard_button")
-                ) {
-                    Icon(Icons.Rounded.AutoFixHigh, null, modifier = Modifier.size(18.dp))
-                    Spacer(Modifier.width(6.dp))
-                    Text("Setup Wizard")
+
+                Spacer(Modifier.height(12.dp))
+
+                if (syncVaultState.enabled) {
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = scheme.surfaceContainerHigh,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text("Vault Passphrase", style = MaterialTheme.typography.labelSmall, color = scheme.primary)
+                                Text(
+                                    text = if (revealPassphrase) syncVaultState.passphrase else "KURO-••••-••••-••••-••••",
+                                    style = MaterialTheme.typography.labelLarge.copy(fontFamily = FontFamily.Monospace),
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                                if (syncVaultState.statusSummary.isNotBlank()) {
+                                    Text(
+                                        text = syncVaultState.statusSummary,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = scheme.onSurfaceVariant
+                                    )
+                                }
+                            }
+                            Row {
+                                IconButton(onClick = { revealPassphrase = !revealPassphrase }) {
+                                    Icon(
+                                        if (revealPassphrase) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
+                                        contentDescription = "Toggle passphrase"
+                                    )
+                                }
+                                IconButton(onClick = {
+                                    clipboard.setText(AnnotatedString(syncVaultState.passphrase))
+                                    viewModel.showToast("Copied Sync Vault passphrase")
+                                }) {
+                                    Icon(Icons.Rounded.ContentCopy, contentDescription = "Copy passphrase", tint = scheme.primary)
+                                }
+                            }
+                        }
+                    }
+                    Spacer(Modifier.height(10.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                        Button(
+                            enabled = !syncVaultState.isSyncing,
+                            onClick = { viewModel.syncVaultNow() },
+                            modifier = Modifier
+                                .weight(1.2f)
+                                .testTag("sync_vault_now_button")
+                        ) {
+                            Icon(Icons.Rounded.Sync, null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text(if (syncVaultState.isSyncing) "Syncing…" else "Sync Now")
+                        }
+                        OutlinedButton(
+                            onClick = { viewModel.unlinkSyncVault() },
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("unlink_sync_vault_button")
+                        ) {
+                            Icon(Icons.Rounded.LinkOff, null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("Unlink")
+                        }
+                    }
+                } else {
+                    Text(
+                        "Create a passphrase-derived encrypted vault so future Windows, Linux, or Web Kuro apps can sync your library, resume timestamps, and scene bookmarks automatically — S3 keys never leave this device.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = scheme.onSurfaceVariant
+                    )
+                    Spacer(Modifier.height(12.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                        Button(
+                            onClick = { viewModel.generateAndEnableSyncVault() },
+                            modifier = Modifier
+                                .weight(1.1f)
+                                .testTag("generate_sync_vault_button")
+                        ) {
+                            Icon(Icons.Rounded.Key, null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("Create Vault")
+                        }
+                        OutlinedButton(
+                            onClick = { showLinkPassphraseDialog = true },
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("link_sync_vault_button")
+                        ) {
+                            Text("Link Phrase")
+                        }
+                    }
                 }
             }
         }
 
         // Quick Display Panel Switch (OLED vs Non-OLED LCD)
-        GlassCard(modifier = Modifier.fillMaxWidth(), contentPadding = PaddingValues(16.dp)) {
-            Text(
-                "Display Panel Mode",
-                style = MaterialTheme.typography.titleMedium,
-                fontWeight = FontWeight.Bold
-            )
-            Spacer(Modifier.height(4.dp))
-            Text(
-                "Instant switch between Mint Obsidian (OLED) and Mint Slate (Non-OLED LCD).",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-            Spacer(Modifier.height(12.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
-                ThemeQuickPill(
-                    title = "Mint Obsidian",
-                    subtitle = "OLED Dark",
-                    icon = Icons.Rounded.DarkMode,
-                    selected = prefs.themePreset == KuroThemePreset.MINT_OBSIDIAN,
-                    tag = "quick_theme_oled",
-                    modifier = Modifier.weight(1f),
-                    onClick = { viewModel.setThemePreset(KuroThemePreset.MINT_OBSIDIAN) }
+        item(key = "display_panel_switch") {
+            KuroSurfaceCard(modifier = Modifier.fillMaxWidth(), contentPadding = PaddingValues(16.dp)) {
+                Text(
+                    "Display Panel Mode",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold
                 )
-                ThemeQuickPill(
-                    title = "Mint Slate",
-                    subtitle = "Non-OLED LCD",
-                    icon = Icons.Rounded.Tonality,
-                    selected = prefs.themePreset == KuroThemePreset.MINT_SLATE_LCD,
-                    tag = "quick_theme_lcd",
-                    modifier = Modifier.weight(1f),
-                    onClick = { viewModel.setThemePreset(KuroThemePreset.MINT_SLATE_LCD) }
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    "Instant switch between Mint Obsidian (OLED) and Mint Slate (Non-OLED LCD).",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = scheme.onSurfaceVariant
                 )
+                Spacer(Modifier.height(12.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
+                    ThemeQuickPill(
+                        title = "Mint Obsidian",
+                        subtitle = "OLED Dark",
+                        icon = Icons.Rounded.DarkMode,
+                        selected = prefs.themePreset == KuroThemePreset.MINT_OBSIDIAN,
+                        tag = "quick_theme_oled",
+                        modifier = Modifier.weight(1f),
+                        onClick = { viewModel.setThemePreset(KuroThemePreset.MINT_OBSIDIAN) }
+                    )
+                    ThemeQuickPill(
+                        title = "Mint Slate",
+                        subtitle = "Non-OLED LCD",
+                        icon = Icons.Rounded.Tonality,
+                        selected = prefs.themePreset == KuroThemePreset.MINT_SLATE_LCD,
+                        tag = "quick_theme_lcd",
+                        modifier = Modifier.weight(1f),
+                        onClick = { viewModel.setThemePreset(KuroThemePreset.MINT_SLATE_LCD) }
+                    )
+                }
             }
         }
 
         // Personal Watch-Time Analytics Bento Grid
-        Text("Watch Analytics", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-        val hoursWatched = profile.totalWatchTimeMs / 3_600_000.0
-        Row(horizontalArrangement = Arrangement.spacedBy(12.dp), modifier = Modifier.fillMaxWidth()) {
-            AnalyticsStatCard(
-                icon = Icons.Rounded.Schedule,
-                value = String.format("%.1fh", hoursWatched),
-                label = "Watch Time",
-                modifier = Modifier.weight(1f)
-            )
-            AnalyticsStatCard(
-                icon = Icons.Rounded.LocalFireDepartment,
-                value = "${profile.watchStreakDays}d",
-                label = "Streak",
-                modifier = Modifier.weight(1f)
-            )
-        }
-        Row(horizontalArrangement = Arrangement.spacedBy(12.dp), modifier = Modifier.fillMaxWidth()) {
-            AnalyticsStatCard(
-                icon = Icons.Rounded.Movie,
-                value = "${library.size} (${bookmarks.size} pins)",
-                label = "Library & Pins",
-                modifier = Modifier.weight(1f)
-            )
-            AnalyticsStatCard(
-                icon = Icons.Rounded.CloudQueue,
-                value = "${storageProfiles.size}",
-                label = "Cloud Buckets",
-                modifier = Modifier.weight(1f)
-            )
-        }
-
-        // Encrypted Backup & Restore
-        GlassCard(modifier = Modifier.fillMaxWidth(), contentPadding = PaddingValues(16.dp)) {
-            Text("Encrypted Local Backup", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-            Spacer(Modifier.height(4.dp))
-            Text(
-                "Your profile, library, playlists, bookmarks & cloud storage keys stay 100% private on-device. Export an AES-256 encrypted backup anytime.",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-            Spacer(Modifier.height(12.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
-                OutlinedButton(
-                    onClick = {
-                        backupPassphrase = ""
-                        showBackupExportDialog = true
-                    },
-                    modifier = Modifier.weight(1f).testTag("export_backup_button")
-                ) {
-                    Icon(Icons.Rounded.Backup, null, modifier = Modifier.size(18.dp))
-                    Spacer(Modifier.width(6.dp))
-                    Text("Export")
-                }
-                OutlinedButton(
-                    onClick = { importDocLauncher.launch(arrayOf("*/*")) },
-                    modifier = Modifier.weight(1f).testTag("import_backup_button")
-                ) {
-                    Icon(Icons.Rounded.Restore, null, modifier = Modifier.size(18.dp))
-                    Spacer(Modifier.width(6.dp))
-                    Text("Restore")
-                }
-            }
-        }
-
-        Spacer(Modifier.height(110.dp))
-    }
-
-    if (showEditDialog) {
-        EditProfileDialog(
-            initialUsername = profile.username,
-            initialDisplayName = profile.displayName,
-            initialBio = profile.bio,
-            initialAvatarUri = profile.avatarUri,
-            initialPresetId = profile.avatarPresetId,
-            onDismiss = { showEditDialog = false },
-            onSave = { u, d, b, uri, preset ->
-                viewModel.updateProfile(u, d, b, uri, preset)
-                showEditDialog = false
-            }
-        )
-    }
-
-    if (showBackupExportDialog) {
-        AlertDialog(
-            onDismissRequest = { showBackupExportDialog = false },
-            title = { Text("Export Encrypted Backup") },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text("Choose a strong passphrase to encrypt your .kurobackup file with AES-256-GCM.")
-                    OutlinedTextField(
-                        value = backupPassphrase,
-                        onValueChange = { backupPassphrase = it },
-                        label = { Text("Passphrase (min 4 chars)") },
-                        visualTransformation = PasswordVisualTransformation(),
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth()
+        item(key = "analytics_grid") {
+            val hoursWatched = profile.totalWatchTimeMs / 3_600_000.0
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Text("Watch Analytics", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                Row(horizontalArrangement = Arrangement.spacedBy(12.dp), modifier = Modifier.fillMaxWidth()) {
+                    AnalyticsStatCard(
+                        icon = Icons.Rounded.Schedule,
+                        value = String.format("%.1fh", hoursWatched),
+                        label = "Watch Time",
+                        modifier = Modifier.weight(1f)
                     )
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Checkbox(checked = includeStorageKeys, onCheckedChange = { includeStorageKeys = it })
-                        Text("Include encrypted S3 / R2 storage keys", style = MaterialTheme.typography.bodySmall)
+                    AnalyticsStatCard(
+                        icon = Icons.Rounded.LocalFireDepartment,
+                        value = "${profile.watchStreakDays}d",
+                        label = "Streak",
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(12.dp), modifier = Modifier.fillMaxWidth()) {
+                    AnalyticsStatCard(
+                        icon = Icons.Rounded.Movie,
+                        value = "${library.size} (${bookmarks.size} pins)",
+                        label = "Library & Pins",
+                        modifier = Modifier.weight(1f)
+                    )
+                    AnalyticsStatCard(
+                        icon = Icons.Rounded.CloudQueue,
+                        value = "${storageProfiles.size}",
+                        label = "Cloud Buckets",
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+            }
+        }
+
+        // Encrypted Local Backup & Restore
+        item(key = "local_backup") {
+            KuroSurfaceCard(modifier = Modifier.fillMaxWidth(), contentPadding = PaddingValues(16.dp)) {
+                Text("Encrypted Local Backup", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    "Export a full AES-256-GCM .kurobackup snapshot including your encrypted S3/R2 storage keys anytime.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = scheme.onSurfaceVariant
+                )
+                Spacer(Modifier.height(12.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
+                    OutlinedButton(
+                        onClick = {
+                            backupPassphrase = ""
+                            showBackupExportDialog = true
+                        },
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("export_backup_button")
+                    ) {
+                        Icon(Icons.Rounded.Backup, null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Export")
+                    }
+                    OutlinedButton(
+                        onClick = { importDocLauncher.launch(arrayOf("*/*")) },
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("import_backup_button")
+                    ) {
+                        Icon(Icons.Rounded.Restore, null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Restore")
                     }
                 }
-            },
-            confirmButton = {
-                Button(
-                    enabled = backupPassphrase.length >= 4,
-                    onClick = {
-                        pendingExportPass = backupPassphrase
-                        pendingExportIncludeKeys = includeStorageKeys
-                        showBackupExportDialog = false
-                        exportDocLauncher.launch("kuro_backup_${System.currentTimeMillis()}.kurobackup")
-                    }
-                ) { Text("Save File") }
-            },
-            dismissButton = {
-                TextButton(onClick = { showBackupExportDialog = false }) { Text("Cancel") }
             }
+        }
+    }
+
+    EditProfileDialog(
+        visible = showEditDialog,
+        initialUsername = profile.username,
+        initialDisplayName = profile.displayName,
+        initialBio = profile.bio,
+        initialAvatarUri = profile.avatarUri,
+        initialPresetId = profile.avatarPresetId,
+        onDismiss = { showEditDialog = false },
+        onSave = { u, d, b, uri, preset ->
+            viewModel.updateProfile(u, d, b, uri, preset)
+            showEditDialog = false
+        }
+    )
+
+    var linkPhraseDraft by remember(showLinkPassphraseDialog) { mutableStateOf("") }
+    KuroDialog(
+        visible = showLinkPassphraseDialog,
+        onDismissRequest = { showLinkPassphraseDialog = false },
+        title = "Link Sync Vault",
+        subtitle = "Enter your KURO passphrase from another device to decrypt and merge your synced library.",
+        confirmAction = {
+            Button(
+                enabled = linkPhraseDraft.trim().length >= 8,
+                onClick = {
+                    viewModel.linkSyncVaultPassphrase(linkPhraseDraft.trim())
+                    showLinkPassphraseDialog = false
+                },
+                modifier = Modifier.testTag("confirm_link_sync_vault_button")
+            ) { Text("Link & Sync") }
+        },
+        dismissAction = {
+            TextButton(onClick = { showLinkPassphraseDialog = false }) { Text("Cancel") }
+        }
+    ) {
+        OutlinedTextField(
+            value = linkPhraseDraft,
+            onValueChange = { linkPhraseDraft = it },
+            label = { Text("Sync Vault Passphrase") },
+            placeholder = { Text("KURO-XXXX-XXXX-XXXX-XXXX") },
+            singleLine = true,
+            shape = RoundedCornerShape(14.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag("link_sync_vault_input")
         )
     }
 
-    if (showBackupImportDialog && pendingImportUri != null) {
-        AlertDialog(
-            onDismissRequest = { showBackupImportDialog = false },
-            title = { Text("Restore Backup") },
-            text = {
-                OutlinedTextField(
-                    value = backupPassphrase,
-                    onValueChange = { backupPassphrase = it },
-                    label = { Text("Backup Passphrase") },
-                    visualTransformation = PasswordVisualTransformation(),
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
-                )
-            },
-            confirmButton = {
-                Button(
-                    enabled = backupPassphrase.isNotBlank(),
-                    onClick = {
-                        val uri = pendingImportUri ?: return@Button
-                        viewModel.importEncryptedBackupFromUri(uri, backupPassphrase)
-                        showBackupImportDialog = false
-                        pendingImportUri = null
-                    }
-                ) { Text("Decrypt & Restore") }
-            },
-            dismissButton = {
-                TextButton(onClick = { showBackupImportDialog = false }) { Text("Cancel") }
-            }
+    KuroDialog(
+        visible = showBackupExportDialog,
+        onDismissRequest = { showBackupExportDialog = false },
+        title = "Export Encrypted Backup",
+        subtitle = "Choose a strong passphrase to encrypt your .kurobackup file with AES-256-GCM.",
+        confirmAction = {
+            Button(
+                enabled = backupPassphrase.length >= 4,
+                onClick = {
+                    pendingExportPass = backupPassphrase
+                    pendingExportIncludeKeys = includeStorageKeys
+                    showBackupExportDialog = false
+                    exportDocLauncher.launch("kuro_backup_${System.currentTimeMillis()}.kurobackup")
+                }
+            ) { Text("Save File") }
+        },
+        dismissAction = {
+            TextButton(onClick = { showBackupExportDialog = false }) { Text("Cancel") }
+        }
+    ) {
+        OutlinedTextField(
+            value = backupPassphrase,
+            onValueChange = { backupPassphrase = it },
+            label = { Text("Passphrase (min 4 chars)") },
+            visualTransformation = PasswordVisualTransformation(),
+            singleLine = true,
+            shape = RoundedCornerShape(14.dp),
+            modifier = Modifier.fillMaxWidth()
+        )
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Checkbox(checked = includeStorageKeys, onCheckedChange = { includeStorageKeys = it })
+            Text("Include encrypted S3 / R2 storage keys", style = MaterialTheme.typography.bodySmall)
+        }
+    }
+
+    KuroDialog(
+        visible = showBackupImportDialog && pendingImportUri != null,
+        onDismissRequest = { showBackupImportDialog = false },
+        title = "Restore Backup",
+        subtitle = "Enter the passphrase used when exporting your .kurobackup snapshot.",
+        confirmAction = {
+            Button(
+                enabled = backupPassphrase.isNotBlank(),
+                onClick = {
+                    val uri = pendingImportUri ?: return@Button
+                    viewModel.importEncryptedBackupFromUri(uri, backupPassphrase)
+                    showBackupImportDialog = false
+                    pendingImportUri = null
+                }
+            ) { Text("Decrypt & Restore") }
+        },
+        dismissAction = {
+            TextButton(onClick = { showBackupImportDialog = false }) { Text("Cancel") }
+        }
+    ) {
+        OutlinedTextField(
+            value = backupPassphrase,
+            onValueChange = { backupPassphrase = it },
+            label = { Text("Backup Passphrase") },
+            visualTransformation = PasswordVisualTransformation(),
+            singleLine = true,
+            shape = RoundedCornerShape(14.dp),
+            modifier = Modifier.fillMaxWidth()
         )
     }
 }
@@ -373,28 +580,30 @@ private fun ThemeQuickPill(
     modifier: Modifier = Modifier,
     onClick: () -> Unit
 ) {
-    val containerColor by androidx.compose.animation.animateColorAsState(
-        targetValue = if (selected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+    val scheme = MaterialTheme.colorScheme
+    val containerColor by animateColorAsState(
+        targetValue = if (selected) scheme.primaryContainer else scheme.surfaceContainerHigh,
+        animationSpec = KuroMotion.fastTween(),
         label = "theme_pill_bg_$tag"
-    )
-    val borderColor by androidx.compose.animation.animateColorAsState(
-        targetValue = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant,
-        label = "theme_pill_border_$tag"
     )
     Surface(
         shape = RoundedCornerShape(16.dp),
         color = containerColor,
-        border = BorderStroke(if (selected) 2.dp else 1.dp, borderColor),
         modifier = modifier
             .kuroBounceClick(pressedScale = 0.96f, onClick = onClick)
             .testTag(tag)
     ) {
         Row(modifier = Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
-            Icon(icon, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(22.dp))
+            Icon(icon, null, tint = scheme.primary, modifier = Modifier.size(22.dp))
             Spacer(Modifier.width(10.dp))
             Column {
-                Text(title, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
-                Text(subtitle, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text(
+                    title,
+                    style = MaterialTheme.typography.labelLarge,
+                    color = if (selected) scheme.onPrimaryContainer else scheme.onSurface,
+                    fontWeight = FontWeight.Bold
+                )
+                Text(subtitle, style = MaterialTheme.typography.labelSmall, color = scheme.onSurfaceVariant)
             }
         }
     }
@@ -407,16 +616,21 @@ private fun AnalyticsStatCard(
     label: String,
     modifier: Modifier = Modifier
 ) {
-    GlassCard(modifier = modifier, contentPadding = PaddingValues(14.dp)) {
+    KuroSurfaceCard(modifier = modifier, contentPadding = PaddingValues(16.dp)) {
         Icon(icon, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(22.dp))
-        Spacer(Modifier.height(8.dp))
-        Text(value, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+        Spacer(Modifier.height(10.dp))
+        Text(
+            value,
+            style = MaterialTheme.typography.titleMedium.copy(fontFeatureSettings = "tnum"),
+            fontWeight = FontWeight.Bold
+        )
         Text(label, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
     }
 }
 
 @Composable
 private fun EditProfileDialog(
+    visible: Boolean,
     initialUsername: String,
     initialDisplayName: String,
     initialBio: String,
@@ -425,89 +639,95 @@ private fun EditProfileDialog(
     onDismiss: () -> Unit,
     onSave: (String, String, String, String, Int) -> Unit
 ) {
-    var username by remember { mutableStateOf(initialUsername) }
-    var displayName by remember { mutableStateOf(initialDisplayName) }
-    var bio by remember { mutableStateOf(initialBio) }
-    var avatarUri by remember { mutableStateOf(initialAvatarUri) }
-    var presetId by remember { mutableIntStateOf(initialPresetId) }
+    var username by remember(visible, initialUsername) { mutableStateOf(initialUsername) }
+    var displayName by remember(visible, initialDisplayName) { mutableStateOf(initialDisplayName) }
+    var bio by remember(visible, initialBio) { mutableStateOf(initialBio) }
+    var avatarUri by remember(visible, initialAvatarUri) { mutableStateOf(initialAvatarUri) }
+    var presetId by remember(visible, initialPresetId) { mutableIntStateOf(initialPresetId) }
 
     val photoPicker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
         if (uri != null) avatarUri = uri.toString()
     }
     val validUsername = KuroPreferences.isValidUsername(username)
 
-    AlertDialog(
+    KuroDialog(
+        visible = visible,
         onDismissRequest = onDismiss,
-        title = { Text("Edit Profile") },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    ProfileAvatarBadge(avatarUri = avatarUri, presetId = presetId, sizeDp = 56)
-                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        OutlinedButton(
-                            onClick = {
-                                photoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
-                            }
-                        ) {
-                            Icon(Icons.Rounded.PhotoLibrary, null, modifier = Modifier.size(16.dp))
-                            Spacer(Modifier.width(6.dp))
-                            Text("Pick Photo")
-                        }
-                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            (0..5).forEach { id ->
-                                Box(
-                                    modifier = Modifier
-                                        .size(24.dp)
-                                        .clip(CircleShape)
-                                        .background(presetAvatarBrush(id))
-                                        .border(
-                                            width = if (avatarUri.isBlank() && presetId == id) 2.dp else 0.dp,
-                                            color = MaterialTheme.colorScheme.primary,
-                                            shape = CircleShape
-                                        )
-                                        .clickable {
-                                            presetId = id
-                                            avatarUri = ""
-                                        }
-                                )
-                            }
-                        }
-                    }
-                }
-                OutlinedTextField(
-                    value = username,
-                    onValueChange = { username = it },
-                    label = { Text("Username") },
-                    prefix = { Text("@") },
-                    isError = !validUsername,
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth().testTag("edit_profile_username_input")
-                )
-                OutlinedTextField(
-                    value = displayName,
-                    onValueChange = { displayName = it },
-                    label = { Text("Display Name") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth().testTag("edit_profile_displayname_input")
-                )
-                OutlinedTextField(
-                    value = bio,
-                    onValueChange = { bio = it },
-                    label = { Text("Bio") },
-                    maxLines = 2,
-                    modifier = Modifier.fillMaxWidth()
-                )
-            }
-        },
-        confirmButton = {
+        title = "Edit Profile",
+        subtitle = "Account-free local handle shown in Watch Parties.",
+        confirmAction = {
             Button(
                 enabled = validUsername && displayName.isNotBlank(),
                 onClick = { onSave(username, displayName, bio, avatarUri, presetId) },
                 modifier = Modifier.testTag("save_profile_button")
             ) { Text("Save") }
         },
-        dismissButton = {
+        dismissAction = {
             TextButton(onClick = onDismiss) { Text("Cancel") }
         }
-    )
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            ProfileAvatarBadge(avatarUri = avatarUri, presetId = presetId, sizeDp = 56)
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                OutlinedButton(
+                    onClick = {
+                        photoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+                    }
+                ) {
+                    Icon(Icons.Rounded.PhotoLibrary, null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("Pick Photo")
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    (0..5).forEach { id ->
+                        Box(
+                            modifier = Modifier
+                                .size(24.dp)
+                                .clip(CircleShape)
+                                .background(presetAvatarBrush(id))
+                                .border(
+                                    width = if (avatarUri.isBlank() && presetId == id) 2.dp else 0.dp,
+                                    color = MaterialTheme.colorScheme.primary,
+                                    shape = CircleShape
+                                )
+                                .clickable {
+                                    presetId = id
+                                    avatarUri = ""
+                                }
+                        )
+                    }
+                }
+            }
+        }
+        OutlinedTextField(
+            value = username,
+            onValueChange = { username = it },
+            label = { Text("Username") },
+            prefix = { Text("@") },
+            isError = !validUsername,
+            singleLine = true,
+            shape = RoundedCornerShape(14.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag("edit_profile_username_input")
+        )
+        OutlinedTextField(
+            value = displayName,
+            onValueChange = { displayName = it },
+            label = { Text("Display Name") },
+            singleLine = true,
+            shape = RoundedCornerShape(14.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag("edit_profile_displayname_input")
+        )
+        OutlinedTextField(
+            value = bio,
+            onValueChange = { bio = it },
+            label = { Text("Bio") },
+            maxLines = 2,
+            shape = RoundedCornerShape(14.dp),
+            modifier = Modifier.fillMaxWidth()
+        )
+    }
 }

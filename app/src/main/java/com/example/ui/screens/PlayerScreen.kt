@@ -37,6 +37,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -66,8 +67,6 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Slider
-import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -128,6 +127,7 @@ import com.example.media.SubtitleEngine
 import com.example.media.VideoGradingEngine
 import com.example.ui.components.AudioStudioPanelContent
 import com.example.ui.components.DanmakuOverlay
+import com.example.ui.components.KuroPrecisionScrubber
 import com.example.ui.components.PlayerInspectorHost
 import com.example.ui.components.PlayerPanelType
 import com.example.ui.components.SubtitleOverlay
@@ -135,6 +135,7 @@ import com.example.ui.components.SubtitleStudioPanelContent
 import com.example.ui.components.VideoToolsPanelContent
 import com.example.ui.components.WatchPartyChatPanelContent
 import com.example.ui.components.formatTimeCompact
+import com.example.ui.theme.KuroMotion
 import kotlinx.coroutines.delay
 import kotlin.math.abs
 
@@ -220,6 +221,8 @@ fun PlayerScreen(
     val haptic = LocalHapticFeedback.current
     val configuration = LocalConfiguration.current
     val isLandscape = configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
+    val hudAccent = MaterialTheme.colorScheme.primary
+    val hudOnAccent = MaterialTheme.colorScheme.onPrimary
 
     var controlsVisible by remember { mutableStateOf(true) }
     var isScreenLocked by remember { mutableStateOf(false) }
@@ -234,6 +237,8 @@ fun PlayerScreen(
     var scrubPreviewBitmap by remember { mutableStateOf<ImageBitmap?>(null) }
     var dismissedAutoSkipChapterStart by remember { mutableLongStateOf(-1L) }
     var autoSkipCountdownSec by remember { mutableIntStateOf(3) }
+    // Memoize GPU RenderEffect inputs so 200ms playback ticks never re-allocate/re-apply shaders
+    val lastAppliedGrade = remember { arrayOf<Pair<VideoLutPreset, VideoColorGrade>?>(null) }
 
     val primarySubPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) onLoadPrimarySubtitleUri(uri)
@@ -376,14 +381,21 @@ fun PlayerScreen(
                         },
                         update = { view ->
                             if (view.player != exoPlayer) view.player = exoPlayer
-                            view.resizeMode = when (aspectMode) {
+                            val targetResize = when (aspectMode) {
                                 VideoAspectMode.ORIGINAL_FIT, VideoAspectMode.RATIO_16_9, VideoAspectMode.RATIO_4_3 ->
                                     AspectRatioFrameLayout.RESIZE_MODE_FIT
                                 VideoAspectMode.FILL_CROP -> AspectRatioFrameLayout.RESIZE_MODE_ZOOM
                                 VideoAspectMode.STRETCH -> AspectRatioFrameLayout.RESIZE_MODE_FILL
                             }
+                            if (view.resizeMode != targetResize) {
+                                view.resizeMode = targetResize
+                            }
                             view.subtitleView?.visibility = android.view.View.GONE
-                            VideoGradingEngine.applyToView(view, videoLutPreset, colorGrade)
+                            val gradeKey = videoLutPreset to colorGrade
+                            if (lastAppliedGrade[0] != gradeKey) {
+                                lastAppliedGrade[0] = gradeKey
+                                VideoGradingEngine.applyToView(view, videoLutPreset, colorGrade)
+                            }
                         },
                         modifier = Modifier.fillMaxSize()
                     )
@@ -614,7 +626,7 @@ fun PlayerScreen(
                                     Text(
                                         reaction.senderName,
                                         style = MaterialTheme.typography.labelSmall,
-                                        color = Color(0xFFCCFFEE)
+                                        color = hudAccent
                                     )
                                 }
                             }
@@ -626,8 +638,8 @@ fun PlayerScreen(
                 if (showStatsOverlay) {
                     val t = playerState.telemetry
                     Surface(
-                        shape = RoundedCornerShape(10.dp),
-                        color = Color.Black.copy(alpha = 0.72f),
+                        shape = RoundedCornerShape(12.dp),
+                        color = Color.Black.copy(alpha = 0.74f),
                         modifier = Modifier
                             .align(Alignment.TopStart)
                             .statusBarsPadding()
@@ -636,8 +648,8 @@ fun PlayerScreen(
                         Column(modifier = Modifier.padding(10.dp)) {
                             Text(
                                 "KURO TELEMETRY • ${t.videoWidth}x${t.videoHeight} @ ${"%.1f".format(t.videoFps)}fps",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = Color(0xFFCCFFEE)
+                                style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                                color = hudAccent
                             )
                             Text(
                                 "Video: ${t.videoCodec} • Audio: ${t.audioCodec}",
@@ -646,7 +658,7 @@ fun PlayerScreen(
                             )
                             Text(
                                 "Bitrate: ${t.bitrateKbps} kbps • Buffer: ${t.bufferedPercent}% • Dropped: ${t.droppedFrames}",
-                                style = MaterialTheme.typography.labelSmall,
+                                style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
                                 color = Color.White.copy(alpha = 0.85f)
                             )
                         }
@@ -672,9 +684,9 @@ fun PlayerScreen(
                             modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Icon(Icons.Rounded.FastForward, null, tint = Color(0xFFCCFFEE), modifier = Modifier.size(16.dp))
+                            Icon(Icons.Rounded.FastForward, null, tint = hudAccent, modifier = Modifier.size(16.dp))
                             Spacer(Modifier.width(6.dp))
-                            Text(badgeText, style = MaterialTheme.typography.labelLarge, color = Color(0xFFCCFFEE))
+                            Text(badgeText, style = MaterialTheme.typography.labelLarge, color = hudAccent)
                         }
                     }
                 }
@@ -682,13 +694,13 @@ fun PlayerScreen(
                 // 8. Buffering or Error Center Indicator
                 if (playerState.isBuffering && playerState.errorMessage == null) {
                     CircularProgressIndicator(
-                        color = Color(0xFFCCFFEE),
+                        color = hudAccent,
                         modifier = Modifier.align(Alignment.Center)
                     )
                 }
                 playerState.errorMessage?.let { err ->
                     Surface(
-                        shape = RoundedCornerShape(16.dp),
+                        shape = RoundedCornerShape(18.dp),
                         color = Color(0xEE181214),
                         modifier = Modifier
                             .align(Alignment.Center)
@@ -725,9 +737,9 @@ fun PlayerScreen(
                             modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Icon(Icons.Rounded.LockOpen, contentDescription = "Unlock controls", tint = Color(0xFFCCFFEE))
+                            Icon(Icons.Rounded.LockOpen, contentDescription = "Unlock controls", tint = hudAccent)
                             Spacer(Modifier.width(6.dp))
-                            Text("Unlock", style = MaterialTheme.typography.labelLarge, color = Color(0xFFCCFFEE))
+                            Text("Unlock", style = MaterialTheme.typography.labelLarge, color = hudAccent)
                         }
                     }
                 }
@@ -736,11 +748,12 @@ fun PlayerScreen(
                 val skipCh = activeSkipChapter
                 if (skipCh != null && !isScreenLocked && dismissedAutoSkipChapterStart != skipCh.startMs) {
                     Surface(
-                        shape = RoundedCornerShape(14.dp),
-                        color = Color(0xEC091B18),
+                        shape = RoundedCornerShape(16.dp),
+                        color = Color(0xEC091412),
                         modifier = Modifier
                             .align(Alignment.BottomEnd)
-                            .padding(end = 18.dp, bottom = if (controlsVisible) 124.dp else 44.dp)
+                            .navigationBarsPadding()
+                            .padding(end = 18.dp, bottom = if (controlsVisible) 132.dp else 44.dp)
                             .testTag("auto_skip_chapter_pill")
                     ) {
                         Row(
@@ -749,14 +762,14 @@ fun PlayerScreen(
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
                             Surface(
-                                shape = RoundedCornerShape(8.dp),
-                                color = Color(0xFFCCFFEE),
+                                shape = RoundedCornerShape(10.dp),
+                                color = hudAccent,
                                 modifier = Modifier.clickable { onSkipChapter(skipCh) }
                             ) {
                                 Text(
                                     text = if (autoSkipOpEdEnabled) "Skip ${skipCh.type.badge} (${autoSkipCountdownSec}s)" else "Skip ${skipCh.type.badge}",
                                     style = MaterialTheme.typography.labelLarge,
-                                    color = Color(0xFF04201A),
+                                    color = hudOnAccent,
                                     fontWeight = FontWeight.Bold,
                                     modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
                                 )
@@ -777,10 +790,11 @@ fun PlayerScreen(
                 val remainingMs = (playerState.durationMs - playerState.positionMs).coerceAtLeast(0L)
                 if (upNextItem != null && playerState.durationMs > 30_000L && remainingMs in 1_000L..15_000L && !isScreenLocked) {
                     Surface(
-                        shape = RoundedCornerShape(14.dp),
+                        shape = RoundedCornerShape(16.dp),
                         color = Color(0xE60B1715),
                         modifier = Modifier
                             .align(Alignment.BottomEnd)
+                            .navigationBarsPadding()
                             .padding(end = 18.dp, bottom = 92.dp)
                             .clickable { onPlayUpNext(upNextItem) }
                     ) {
@@ -788,10 +802,10 @@ fun PlayerScreen(
                             modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Icon(Icons.Rounded.SkipNext, null, tint = Color(0xFFCCFFEE))
+                            Icon(Icons.Rounded.SkipNext, null, tint = hudAccent)
                             Spacer(Modifier.width(8.dp))
                             Column {
-                                Text("Up Next", style = MaterialTheme.typography.labelSmall, color = Color(0xFFCCFFEE))
+                                Text("Up Next", style = MaterialTheme.typography.labelSmall, color = hudAccent)
                                 Text(upNextItem.title, style = MaterialTheme.typography.labelLarge, color = Color.White, maxLines = 1)
                             }
                         }
@@ -801,8 +815,8 @@ fun PlayerScreen(
                 // 11. Compact Cinema HUD Overlay
                 androidx.compose.animation.AnimatedVisibility(
                     visible = controlsVisible && !isScreenLocked,
-                    enter = fadeIn(),
-                    exit = fadeOut(),
+                    enter = fadeIn(KuroMotion.fastTween()),
+                    exit = fadeOut(KuroMotion.fastTween()),
                     modifier = Modifier.fillMaxSize()
                 ) {
                     Box(
@@ -853,8 +867,8 @@ fun PlayerScreen(
                                 }
                                 Text(
                                     text = subtitleBadge,
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = Color(0xFFCCFFEE),
+                                    style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                                    color = hudAccent,
                                     maxLines = 1
                                 )
                             }
@@ -873,7 +887,7 @@ fun PlayerScreen(
                                     modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
-                                    Icon(Icons.Rounded.AspectRatio, contentDescription = "Cycle crop", tint = Color(0xFFCCFFEE), modifier = Modifier.size(16.dp))
+                                    Icon(Icons.Rounded.AspectRatio, contentDescription = "Cycle crop", tint = hudAccent, modifier = Modifier.size(16.dp))
                                     Spacer(Modifier.width(4.dp))
                                     Text(aspectMode.shortBadge, style = MaterialTheme.typography.labelSmall, color = Color.White)
                                 }
@@ -898,7 +912,7 @@ fun PlayerScreen(
                         // Center Compact Transport Controls
                         Row(
                             modifier = Modifier.align(Alignment.Center),
-                            horizontalArrangement = Arrangement.spacedBy(24.dp),
+                            horizontalArrangement = Arrangement.spacedBy(26.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             IconButton(
@@ -906,7 +920,7 @@ fun PlayerScreen(
                                 modifier = Modifier
                                     .size(52.dp)
                                     .clip(CircleShape)
-                                    .background(Color.Black.copy(alpha = 0.42f))
+                                    .background(Color.Black.copy(alpha = 0.44f))
                             ) {
                                 Icon(Icons.Rounded.Replay10, contentDescription = "Rewind 10s", tint = Color.White, modifier = Modifier.size(28.dp))
                             }
@@ -916,15 +930,15 @@ fun PlayerScreen(
                                     onTogglePlayPause()
                                 },
                                 modifier = Modifier
-                                    .size(64.dp)
+                                    .size(66.dp)
                                     .clip(CircleShape)
-                                    .background(Color(0xFFCCFFEE))
+                                    .background(hudAccent)
                                     .testTag("player_play_pause_button")
                             ) {
                                 Icon(
                                     imageVector = if (playerState.isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
                                     contentDescription = if (playerState.isPlaying) "Pause" else "Play",
-                                    tint = Color(0xFF04201A),
+                                    tint = hudOnAccent,
                                     modifier = Modifier.size(34.dp)
                                 )
                             }
@@ -933,7 +947,7 @@ fun PlayerScreen(
                                 modifier = Modifier
                                     .size(52.dp)
                                     .clip(CircleShape)
-                                    .background(Color.Black.copy(alpha = 0.42f))
+                                    .background(Color.Black.copy(alpha = 0.44f))
                             ) {
                                 Icon(Icons.Rounded.Forward10, contentDescription = "Forward 10s", tint = Color.White, modifier = Modifier.size(28.dp))
                             }
@@ -944,52 +958,22 @@ fun PlayerScreen(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .align(Alignment.BottomCenter)
-                                .padding(horizontal = 14.dp, vertical = 8.dp)
+                                .navigationBarsPadding()
+                                .padding(horizontal = 16.dp, vertical = 10.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
                         ) {
-                            // Smart +85s Anime OP/ED Skip pill
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Text(
-                                    "${formatTimeCompact(if (isScrubbing) scrubPosMs else playerState.positionMs)} / ${formatTimeCompact(playerState.durationMs)}",
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = Color.White
-                                )
-                                Surface(
-                                    shape = RoundedCornerShape(50),
-                                    color = Color(0xFFCCFFEE).copy(alpha = 0.18f),
-                                    modifier = Modifier
-                                        .clickable {
-                                            if (hapticsEnabled) haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                            onSeekBy(skipIntroSeconds * 1_000L)
-                                            gestureHudLabel = "+${skipIntroSeconds}s Skip"
-                                        }
-                                        .testTag("player_skip_intro_button")
-                                ) {
-                                    Text(
-                                        "+${skipIntroSeconds}s Skip",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = Color(0xFFCCFFEE),
-                                        fontWeight = FontWeight.Bold,
-                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
-                                    )
-                                }
-                            }
-
                             // Live Scrub Filmstrip Preview Card
                             AnimatedVisibility(
                                 visible = isScrubbing,
-                                enter = fadeIn(),
-                                exit = fadeOut(),
+                                enter = fadeIn(KuroMotion.fastTween()),
+                                exit = fadeOut(KuroMotion.fastTween()),
                                 modifier = Modifier.align(Alignment.CenterHorizontally)
                             ) {
                                 val scrubChapter = chapters.firstOrNull { scrubPosMs in it.startMs..it.endMs }
                                 Surface(
-                                    shape = RoundedCornerShape(12.dp),
+                                    shape = RoundedCornerShape(14.dp),
                                     color = Color(0xEA081412),
-                                    modifier = Modifier.padding(bottom = 8.dp)
+                                    modifier = Modifier.padding(bottom = 6.dp)
                                 ) {
                                     Column(
                                         horizontalAlignment = Alignment.CenterHorizontally,
@@ -1002,9 +986,9 @@ fun PlayerScreen(
                                                 contentDescription = "Scrub frame preview",
                                                 contentScale = ContentScale.Crop,
                                                 modifier = Modifier
-                                                    .width(152.dp)
-                                                    .height(86.dp)
-                                                    .clip(RoundedCornerShape(8.dp))
+                                                    .width(156.dp)
+                                                    .height(88.dp)
+                                                    .clip(RoundedCornerShape(10.dp))
                                             )
                                             Spacer(Modifier.height(4.dp))
                                         }
@@ -1013,11 +997,43 @@ fun PlayerScreen(
                                                 append(formatTimeCompact(scrubPosMs))
                                                 if (scrubChapter != null) append(" • ${scrubChapter.title}")
                                             },
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = Color(0xFFCCFFEE),
+                                            style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                                            color = hudAccent,
                                             maxLines = 1
                                         )
                                     }
+                                }
+                            }
+
+                            // Tabular Timecode + Smart +85s Skip Pill
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    "${formatTimeCompact(if (isScrubbing) scrubPosMs else playerState.positionMs)} / ${formatTimeCompact(playerState.durationMs)}",
+                                    style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"),
+                                    color = Color.White
+                                )
+                                Surface(
+                                    shape = RoundedCornerShape(50),
+                                    color = hudAccent.copy(alpha = 0.18f),
+                                    modifier = Modifier
+                                        .clickable {
+                                            if (hapticsEnabled) haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                            onSeekBy(skipIntroSeconds * 1_000L)
+                                            gestureHudLabel = "+${skipIntroSeconds}s Skip"
+                                        }
+                                        .testTag("player_skip_intro_button")
+                                ) {
+                                    Text(
+                                        "+${skipIntroSeconds}s Skip",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = hudAccent,
+                                        fontWeight = FontWeight.Bold,
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                                    )
                                 }
                             }
 
@@ -1025,52 +1041,25 @@ fun PlayerScreen(
                             val sliderVal = (if (isScrubbing) scrubPosMs else playerState.positionMs)
                                 .coerceIn(0L, playerState.durationMs.coerceAtLeast(1L)).toFloat()
 
-                            // Segmented Chapter Highlight Track (OP/ED/Recap in Mint & Amber)
-                            if (chapters.isNotEmpty() && playerState.durationMs > 0L) {
-                                Canvas(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .height(4.dp)
-                                        .padding(horizontal = 8.dp)
-                                ) {
-                                    val dur = playerState.durationMs.toFloat().coerceAtLeast(1f)
-                                    drawRect(Color.White.copy(alpha = 0.16f), size = size)
-                                    chapters.forEach { ch ->
-                                        val startX = (ch.startMs / dur).coerceIn(0f, 1f) * size.width
-                                        val endX = (ch.endMs / dur).coerceIn(0f, 1f) * size.width
-                                        val segColor = when (ch.type) {
-                                            ChapterType.OPENING -> Color(0xFFCCFFEE)
-                                            ChapterType.ENDING -> Color(0xFFFFD54F)
-                                            ChapterType.RECAP -> Color(0xFF80DEEA)
-                                            ChapterType.PREVIEW -> Color(0xFFA5D6A7)
-                                            ChapterType.CHAPTER -> Color.White.copy(alpha = 0.25f)
-                                        }
-                                        drawRect(
-                                            color = segColor,
-                                            topLeft = Offset(startX, 0f),
-                                            size = Size((endX - startX).coerceAtLeast(2f), size.height)
-                                        )
-                                    }
-                                }
-                            }
-
-                            Slider(
+                            // Compose Unstyled 120Hz Precision Scrubber with integrated MKV/AniSkip chapter ticks
+                            KuroPrecisionScrubber(
                                 value = sliderVal,
+                                valueRange = 0f..sliderMax,
                                 onValueChange = {
                                     isScrubbing = true
                                     scrubPosMs = it.toLong()
                                 },
                                 onValueChangeFinished = {
-                                    onSeekTo(scrubPosMs)
-                                    isScrubbing = false
+                                    if (isScrubbing) {
+                                        onSeekTo(scrubPosMs)
+                                        isScrubbing = false
+                                    }
                                 },
-                                valueRange = 0f..sliderMax,
-                                colors = SliderDefaults.colors(
-                                    thumbColor = Color(0xFFCCFFEE),
-                                    activeTrackColor = Color(0xFFCCFFEE),
-                                    inactiveTrackColor = Color.White.copy(alpha = 0.25f)
-                                ),
-                                modifier = Modifier.height(28.dp)
+                                bufferedFraction = (playerState.telemetry.bufferedPercent / 100f).coerceIn(0f, 1f),
+                                chapters = chapters,
+                                durationMs = playerState.durationMs,
+                                activeColor = hudAccent,
+                                skipChapterColor = MaterialTheme.colorScheme.tertiary
                             )
 
                             // Compact Bottom Action Pills
@@ -1280,9 +1269,10 @@ private fun CompactHudChip(
     tag: String,
     onClick: () -> Unit
 ) {
+    val scheme = MaterialTheme.colorScheme
     Surface(
         shape = RoundedCornerShape(12.dp),
-        color = if (active) Color(0xFFCCFFEE) else Color.White.copy(alpha = 0.10f),
+        color = if (active) scheme.primary else Color.White.copy(alpha = 0.11f),
         modifier = Modifier
             .clickable(onClick = onClick)
             .testTag(tag)
@@ -1294,14 +1284,15 @@ private fun CompactHudChip(
             Icon(
                 icon,
                 contentDescription = label,
-                tint = if (active) Color(0xFF04201A) else Color.White,
+                tint = if (active) scheme.onPrimary else Color.White,
                 modifier = Modifier.size(18.dp)
             )
             Spacer(Modifier.width(6.dp))
             Text(
                 label,
                 style = MaterialTheme.typography.labelMedium,
-                color = if (active) Color(0xFF04201A) else Color.White
+                color = if (active) scheme.onPrimary else Color.White,
+                fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium
             )
         }
     }

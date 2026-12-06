@@ -54,7 +54,7 @@ service cloud.firestore {
                'mediaSourceType', 'r2MediaId', 'r2Status', 'r2FileName',
                'r2MimeType', 'r2FileSizeBytes', 'r2ExpiresAtMs',
                'directMediaFingerprint', 'directMediaSizeBytes', 'directMediaDurationMs',
-               'directMediaFormat', 'directMediaLabel',
+               'directMediaFormat', 'directMediaLabel', 'protocolVersion',
                'createdAt', 'updatedAt'
              ]) &&
              isValidProfileId(data.hostUid) &&
@@ -88,6 +88,7 @@ service cloud.firestore {
              (!('directMediaDurationMs' in data) || (data.directMediaDurationMs is int && data.directMediaDurationMs >= 0 && data.directMediaDurationMs <= 86400000)) &&
              (!('directMediaFormat' in data) || (data.directMediaFormat is string && data.directMediaFormat.size() <= 24)) &&
              (!('directMediaLabel' in data) || (data.directMediaLabel is string && data.directMediaLabel.size() <= 255)) &&
+             (!('protocolVersion' in data) || (data.protocolVersion is int && data.protocolVersion >= 1 && data.protocolVersion <= 10)) &&
              isValidTimestamp(data.createdAt) &&
              isValidTimestamp(data.updatedAt);
     }
@@ -257,6 +258,56 @@ service cloud.firestore {
              data.userId == actorUid &&
              data.seq is int && data.seq >= 0 && data.seq <= 1000 &&
              isValidTimestamp(data.pingedAt);
+    }
+
+    // --- CROSS-PLATFORM PASSPHRASE SYNC VAULT PRIMITIVES (KURO SYNC PROTOCOL v1) ---
+
+    function isValidVaultId(vaultId) {
+      return vaultId is string && vaultId.matches('^sync_[a-f0-9]{32}$');
+    }
+
+    function isValidWriteProof(proof) {
+      return proof is string && proof.matches('^[a-f0-9]{64}$');
+    }
+
+    function proofMatchesHash(proof, expectedHashHex) {
+      return isValidWriteProof(proof) &&
+             expectedHashHex is string &&
+             expectedHashHex.matches('^[a-f0-9]{64}$') &&
+             hashing.sha256(proof.toUtf8()).toHexString().lower() == expectedHashHex;
+    }
+
+    function isValidSyncVaultManifest(data) {
+      return data.keys().hasAll([
+               'schemaVersion', 'writeTokenHash', 'writeProof', 'updatedAtMs', 'lastDeviceLabel'
+             ]) &&
+             data.keys().hasOnly([
+               'schemaVersion', 'writeTokenHash', 'writeProof', 'updatedAtMs', 'lastDeviceLabel'
+             ]) &&
+             data.schemaVersion is int && data.schemaVersion >= 1 && data.schemaVersion <= 10 &&
+             data.writeTokenHash is string && data.writeTokenHash.matches('^[a-f0-9]{64}$') &&
+             proofMatchesHash(data.writeProof, data.writeTokenHash) &&
+             data.updatedAtMs is int && data.updatedAtMs >= 0 &&
+             data.lastDeviceLabel is string && data.lastDeviceLabel.size() >= 1 && data.lastDeviceLabel.size() <= 64;
+    }
+
+    function isValidSyncEncryptedDoc(data, vaultId) {
+      return data.keys().hasAll([
+               'schemaVersion', 'writeProof', 'ciphertextB64', 'ivB64', 'updatedAtMs', 'deleted'
+             ]) &&
+             data.keys().hasOnly([
+               'schemaVersion', 'writeProof', 'ciphertextB64', 'ivB64', 'updatedAtMs', 'deleted'
+             ]) &&
+             data.schemaVersion is int && data.schemaVersion >= 1 && data.schemaVersion <= 10 &&
+             data.ciphertextB64 is string && data.ciphertextB64.size() >= 1 && data.ciphertextB64.size() <= 16384 &&
+             data.ivB64 is string && data.ivB64.size() >= 12 && data.ivB64.size() <= 32 &&
+             data.updatedAtMs is int && data.updatedAtMs >= 0 &&
+             data.deleted is bool &&
+             exists(/databases/$(database)/documents/syncVaults/$(vaultId)) &&
+             proofMatchesHash(
+               data.writeProof,
+               get(/databases/$(database)/documents/syncVaults/$(vaultId)).data.writeTokenHash
+             );
     }
 
     // --- LEGACY /users COLLECTION: LOCKED DOWN (Personal data is strictly local-first in Room) ---
@@ -440,6 +491,51 @@ service cloud.firestore {
         allow delete: if isValidId(roomId) && isValidProfileId(actorUid) &&
                          exists(/databases/$(database)/documents/rooms/$(roomId)) &&
                          actorUid in get(/databases/$(database)/documents/rooms/$(roomId)).data.memberUids;
+      }
+    }
+
+    // --- SHARED CROSS-PLATFORM PASSPHRASE SYNC VAULTS (ZERO-LOGIN E2EE) ---
+    // Capability-scoped by 128-bit passphrase-derived vaultId; enumeration (list) is strictly denied.
+    // All writes require a valid writeProof whose SHA-256 Base64 digest matches the immutable writeTokenHash.
+    match /syncVaults/{vaultId} {
+      allow get: if isValidVaultId(vaultId);
+      allow list: if false;
+
+      allow create: if isValidVaultId(vaultId) &&
+                       isValidSyncVaultManifest(incoming());
+
+      allow update: if isValidVaultId(vaultId) &&
+                       isValidSyncVaultManifest(incoming()) &&
+                       incoming().writeTokenHash == existing().writeTokenHash &&
+                       proofMatchesHash(incoming().writeProof, existing().writeTokenHash);
+
+      allow delete: if false;
+
+      match /library/{itemKey} {
+        allow get, list: if isValidVaultId(vaultId) &&
+                            exists(/databases/$(database)/documents/syncVaults/$(vaultId));
+        allow create, update: if isValidVaultId(vaultId) &&
+                                 isValidId(itemKey) &&
+                                 isValidSyncEncryptedDoc(incoming(), vaultId);
+        allow delete: if false;
+      }
+
+      match /progress/{mediaKey} {
+        allow get, list: if isValidVaultId(vaultId) &&
+                            exists(/databases/$(database)/documents/syncVaults/$(vaultId));
+        allow create, update: if isValidVaultId(vaultId) &&
+                                 isValidId(mediaKey) &&
+                                 isValidSyncEncryptedDoc(incoming(), vaultId);
+        allow delete: if false;
+      }
+
+      match /bookmarks/{bookmarkId} {
+        allow get, list: if isValidVaultId(vaultId) &&
+                            exists(/databases/$(database)/documents/syncVaults/$(vaultId));
+        allow create, update: if isValidVaultId(vaultId) &&
+                                 isValidId(bookmarkId) &&
+                                 isValidSyncEncryptedDoc(incoming(), vaultId);
+        allow delete: if false;
       }
     }
   }

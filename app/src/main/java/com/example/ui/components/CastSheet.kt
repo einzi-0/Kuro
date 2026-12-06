@@ -7,8 +7,6 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -18,12 +16,9 @@ import androidx.compose.material.icons.rounded.CastConnected
 import androidx.compose.material.icons.rounded.CloudQueue
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Tv
-import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -38,12 +33,12 @@ import com.example.data.model.CastDevice
 import com.example.data.model.CastProtocol
 import com.example.viewmodel.KuroViewModel
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun CastDeviceModalSheet(
     viewModel: KuroViewModel,
     onDismiss: () -> Unit
 ) {
+    val scheme = MaterialTheme.colorScheme
     val devices by viewModel.castManager.devices.collectAsStateWithLifecycle()
     val isScanning by viewModel.castManager.isScanning.collectAsStateWithLifecycle()
     val activeDevice by viewModel.castManager.activeCastDevice.collectAsStateWithLifecycle()
@@ -53,18 +48,16 @@ fun CastDeviceModalSheet(
         viewModel.startCastScan()
     }
 
-    ModalBottomSheet(
-        onDismissRequest = {
+    KuroBottomSheet(
+        visible = true,
+        onDismiss = {
             viewModel.castManager.stopScan()
             onDismiss()
         },
-        containerColor = MaterialTheme.colorScheme.surface,
-        shape = RoundedCornerShape(topStart = 32.dp, topEnd = 32.dp)
+        title = "Cast & Low-Latency Relay"
     ) {
         Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 22.dp, vertical = 12.dp),
+            modifier = Modifier.fillMaxWidth(),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             Row(
@@ -72,16 +65,14 @@ fun CastDeviceModalSheet(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Column {
-                    Text("Cast & Low-Latency Relay", style = MaterialTheme.typography.headlineMedium)
-                    Text(
-                        text = "Chromecast • DLNA / UPnP • AirPlay • VPS JWT",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
+                Text(
+                    text = "Chromecast • DLNA / UPnP • AirPlay • VPS JWT",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = scheme.onSurfaceVariant,
+                    modifier = Modifier.weight(1f)
+                )
                 if (isScanning) {
-                    CircularProgressIndicator(modifier = Modifier.size(22.dp), strokeWidth = 2.dp)
+                    KuroLottieAccent(visual = KuroLottieVisual.SCAN_RADAR, size = 32.dp, tint = scheme.primary)
                 } else {
                     IconButton(
                         onClick = { viewModel.startCastScan() },
@@ -93,9 +84,9 @@ fun CastDeviceModalSheet(
             }
 
             if (activeDevice != null) {
-                GlassCard(
+                KuroSurfaceCard(
                     modifier = Modifier.fillMaxWidth(),
-                    borderColor = MaterialTheme.colorScheme.secondary,
+                    containerColor = scheme.primaryContainer.copy(alpha = 0.45f),
                     contentPadding = PaddingValues(14.dp)
                 ) {
                     Row(
@@ -107,7 +98,7 @@ fun CastDeviceModalSheet(
                             Icon(
                                 Icons.Rounded.CastConnected,
                                 contentDescription = null,
-                                tint = MaterialTheme.colorScheme.secondary
+                                tint = scheme.primary
                             )
                             Spacer(Modifier.width(10.dp))
                             Column {
@@ -115,13 +106,13 @@ fun CastDeviceModalSheet(
                                 Text(
                                     activeDevice!!.protocol.label,
                                     style = MaterialTheme.typography.labelMedium,
-                                    color = MaterialTheme.colorScheme.secondary
+                                    color = scheme.primary
                                 )
                             }
                         }
                         OutlinedButton(
                             onClick = { viewModel.castManager.disconnectCast() },
-                            shape = RoundedCornerShape(18.dp)
+                            shape = RoundedCornerShape(14.dp)
                         ) {
                             Text("Stop")
                         }
@@ -133,18 +124,17 @@ fun CastDeviceModalSheet(
                 Text(
                     text = statusMsg!!,
                     style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.primary
+                    color = scheme.primary
                 )
             }
 
             if (devices.isEmpty() && !isScanning) {
-                GlassCard(modifier = Modifier.fillMaxWidth()) {
-                    Text(
-                        text = "No Chromecast, DLNA, or AirPlay devices detected on this Wi-Fi network yet. You can also configure a VPS Cast Relay URL in Settings for JWT-authenticated low-latency casting.",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
+                KuroEmptyState(
+                    title = "No Cast Receivers Found",
+                    body = "Make sure your TV or receiver is on the same Wi-Fi network, or configure a VPS Cast Relay URL in Kuro Studio.",
+                    lottie = KuroLottieVisual.SCAN_RADAR,
+                    fallbackIcon = Icons.Rounded.Cast
+                )
             } else {
                 devices.forEach { dev: CastDevice ->
                     val icon = when (dev.protocol) {
@@ -153,8 +143,9 @@ fun CastDeviceModalSheet(
                         CastProtocol.AIRPLAY -> Icons.Rounded.Airplay
                         CastProtocol.VPS_RELAY -> Icons.Rounded.CloudQueue
                     }
-                    GlassCard(
+                    KuroSurfaceCard(
                         modifier = Modifier.fillMaxWidth(),
+                        containerColor = scheme.surfaceContainerLow,
                         contentPadding = PaddingValues(14.dp),
                         onClick = { viewModel.castCurrentMediaTo(dev) }
                     ) {
@@ -167,23 +158,23 @@ fun CastDeviceModalSheet(
                                 verticalAlignment = Alignment.CenterVertically,
                                 modifier = Modifier.weight(1f)
                             ) {
-                                Icon(icon, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                                Icon(icon, contentDescription = null, tint = scheme.primary)
                                 Spacer(Modifier.width(12.dp))
                                 Column {
                                     Text(dev.name, style = MaterialTheme.typography.titleMedium)
                                     Text(
                                         text = dev.subtitle.ifBlank { dev.protocol.label },
-                                        style = MaterialTheme.typography.bodyMedium,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = scheme.onSurfaceVariant
                                     )
                                 }
                             }
-                            GlassTagPill(dev.protocol.label)
+                            KuroBadge(dev.protocol.label)
                         }
                     }
                 }
             }
-            Spacer(Modifier.height(22.dp))
+            Spacer(Modifier.height(10.dp))
         }
     }
 }

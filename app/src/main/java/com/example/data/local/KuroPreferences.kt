@@ -60,7 +60,10 @@ data class KuroLocalPrefs(
     val serverConfig: ServerConfig = ServerConfig(),
     val profile: LocalUserProfile = LocalUserProfile(),
     val setupWizardCompleted: Boolean = false,
-    val displayName: String = "Kuro Viewer"
+    val displayName: String = "Kuro Viewer",
+    val syncVaultEnabled: Boolean = false,
+    val syncVaultPassphrase: String = "",
+    val syncVaultLastSyncedAtMs: Long = 0L
 )
 
 class KuroPreferences(private val context: Context) {
@@ -135,6 +138,11 @@ class KuroPreferences(private val context: Context) {
         val PROFILE_STREAK_DAYS = intPreferencesKey("local_profile_streak_days")
         val PROFILE_LAST_DAY_KEY = stringPreferencesKey("local_profile_last_day_key")
         val SETUP_WIZARD_DONE = booleanPreferencesKey("setup_wizard_completed_v10002")
+
+        // Shared Cross-Device Passphrase Sync Vault (v1.0004)
+        val SYNC_VAULT_ENABLED = booleanPreferencesKey("sync_vault_enabled_v1")
+        val SYNC_VAULT_PASSPHRASE_ENC = stringPreferencesKey("sync_vault_passphrase_enc_v1")
+        val SYNC_VAULT_LAST_SYNCED = longPreferencesKey("sync_vault_last_synced_ms_v1")
     }
 
     val prefsFlow: Flow<KuroLocalPrefs> = context.kuroDataStore.data.map { p ->
@@ -219,7 +227,10 @@ class KuroPreferences(private val context: Context) {
             ),
             profile = profile,
             setupWizardCompleted = p[Keys.SETUP_WIZARD_DONE] ?: false,
-            displayName = displayName
+            displayName = displayName,
+            syncVaultEnabled = p[Keys.SYNC_VAULT_ENABLED] ?: false,
+            syncVaultPassphrase = KuroCrypto.decryptSecretString(p[Keys.SYNC_VAULT_PASSPHRASE_ENC].orEmpty()),
+            syncVaultLastSyncedAtMs = p[Keys.SYNC_VAULT_LAST_SYNCED] ?: 0L
         )
     }
 
@@ -416,6 +427,27 @@ class KuroPreferences(private val context: Context) {
             it[Keys.VPS_URL] = config.vpsBaseUrl.trim()
             it[Keys.P2P_URL] = config.p2pBridgeUrl.trim()
             it[Keys.JWT_ENC] = encJwt
+        }
+    }
+
+    suspend fun saveSyncVaultConfig(enabled: Boolean, passphrase: String, lastSyncedAtMs: Long = System.currentTimeMillis()) {
+        val encPassphrase = if (enabled && passphrase.isNotBlank()) {
+            KuroCrypto.encryptSecretString(passphrase.trim())
+        } else {
+            ""
+        }
+        context.kuroDataStore.edit {
+            it[Keys.SYNC_VAULT_ENABLED] = enabled && encPassphrase.isNotEmpty()
+            it[Keys.SYNC_VAULT_PASSPHRASE_ENC] = encPassphrase
+            if (lastSyncedAtMs > 0L) {
+                it[Keys.SYNC_VAULT_LAST_SYNCED] = lastSyncedAtMs
+            }
+        }
+    }
+
+    suspend fun updateSyncVaultLastSynced(timestampMs: Long) {
+        context.kuroDataStore.edit {
+            it[Keys.SYNC_VAULT_LAST_SYNCED] = timestampMs.coerceAtLeast(0L)
         }
     }
 

@@ -3,15 +3,13 @@ package com.example.ui.screens
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
-import androidx.compose.animation.core.Spring
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateDpAsState
-import androidx.compose.animation.core.spring
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
@@ -24,6 +22,7 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -32,6 +31,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
@@ -54,7 +54,6 @@ import androidx.compose.material.icons.rounded.GridView
 import androidx.compose.material.icons.rounded.Movie
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Search
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
@@ -63,14 +62,12 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
-import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -82,12 +79,16 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil.compose.AsyncImage
+import coil.request.ImageRequest
+import coil.size.Size
 import com.example.data.library.LibrarySeriesOrganizer
 import com.example.data.model.CloudUpdateItem
 import com.example.data.model.LibraryFilterOption
@@ -97,10 +98,18 @@ import com.example.data.model.LibraryViewMode
 import com.example.data.model.MediaKind
 import com.example.data.model.MediaSourceType
 import com.example.data.model.SeriesGroup
-import com.example.ui.components.GlassCard
-import com.example.ui.components.GlassTagPill
+import com.example.ui.components.KuroBadge
+import com.example.ui.components.KuroBottomSheet
+import com.example.ui.components.KuroDialog
+import com.example.ui.components.KuroEmptyState
+import com.example.ui.components.KuroLottieVisual
+import com.example.ui.components.KuroSectionHeader
+import com.example.ui.components.KuroShimmerBox
+import com.example.ui.components.KuroSurfaceCard
 import com.example.ui.components.formatTimeCompact
 import com.example.ui.components.kuroBounceClick
+import com.example.ui.theme.KuroMotion
+import com.example.ui.theme.LocalBottomChromePadding
 import com.example.viewmodel.KuroViewModel
 
 private const val TAB_UPDATES = "Updates"
@@ -161,17 +170,19 @@ fun LibraryScreen(
         LibraryViewMode.LIST -> 1
     }
 
+    // Dynamic bottom chrome clearance measured directly from MainActivity's dock + mini-player
+    val measuredChrome = LocalBottomChromePadding.current
+    val fallbackChrome = if (miniPlayerVisible) 168.dp else 96.dp
+    val effectiveChrome = if (measuredChrome > 0.dp) measuredChrome else fallbackChrome
+
     val fabBottomPadding by animateDpAsState(
-        targetValue = if (miniPlayerVisible) 174.dp else 104.dp,
-        animationSpec = spring(
-            dampingRatio = Spring.DampingRatioNoBouncy,
-            stiffness = Spring.StiffnessMediumLow
-        ),
+        targetValue = effectiveChrome + 16.dp,
+        animationSpec = KuroMotion.spatialSpring(),
         label = "library_fab_bottom"
     )
     val listBottomPadding by animateDpAsState(
-        targetValue = if (miniPlayerVisible) 224.dp else 144.dp,
-        animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
+        targetValue = effectiveChrome + 92.dp,
+        animationSpec = KuroMotion.spatialSpring(),
         label = "library_list_bottom"
     )
 
@@ -182,111 +193,148 @@ fun LibraryScreen(
             .testTag("library_screen_root")
     ) {
         Column(modifier = Modifier.fillMaxSize()) {
-            // Clean Spacious Header
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 18.dp, vertical = 10.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
-                if (searchOpen) {
-                    OutlinedTextField(
-                        value = searchQuery,
-                        onValueChange = { searchQuery = it },
-                        placeholder = { Text("Search series, genres, studio…") },
-                        singleLine = true,
-                        trailingIcon = {
-                            IconButton(onClick = {
-                                searchQuery = ""
-                                searchOpen = false
-                            }) {
-                                Icon(Icons.Rounded.Close, contentDescription = "Close search")
-                            }
-                        },
-                        modifier = Modifier.fillMaxWidth().testTag("library_search_input")
-                    )
-                } else {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text(
-                            text = "Library",
-                            style = MaterialTheme.typography.headlineMedium,
-                            fontWeight = FontWeight.Bold
-                        )
-                        Spacer(Modifier.width(10.dp))
-                        Surface(
-                            shape = CircleShape,
-                            color = MaterialTheme.colorScheme.primaryContainer
-                        ) {
-                            Text(
-                                text = if (selectedCategory == TAB_UPDATES) "$pendingUpdatesCount" else "${seriesList.size}",
-                                style = MaterialTheme.typography.labelMedium,
-                                color = MaterialTheme.colorScheme.onPrimaryContainer,
-                                fontWeight = FontWeight.Bold,
-                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 3.dp)
-                            )
-                        }
-                    }
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        IconButton(onClick = { searchOpen = true }, modifier = Modifier.testTag("library_search_button")) {
-                            Icon(Icons.Rounded.Search, contentDescription = "Search library")
-                        }
-                        IconButton(onClick = { showFilterSheet = true }, modifier = Modifier.testTag("library_filter_button")) {
-                            Icon(
-                                Icons.Rounded.FilterList,
-                                contentDescription = "Filter and sort",
-                                tint = if (activeFilter != LibraryFilterOption.ALL) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
-                            )
-                        }
-                        IconButton(
-                            onClick = {
-                                val nextMode = when (prefs.libraryViewMode) {
-                                    LibraryViewMode.GRID_2 -> LibraryViewMode.GRID_3
-                                    LibraryViewMode.GRID_3 -> LibraryViewMode.LIST
-                                    LibraryViewMode.LIST -> LibraryViewMode.GRID_2
+            // Editorial Top Header with smooth Search crossfade
+            AnimatedContent(
+                targetState = searchOpen,
+                transitionSpec = {
+                    fadeIn(KuroMotion.fastTween()) togetherWith fadeOut(KuroMotion.fastTween())
+                },
+                label = "library_header_search"
+            ) { isSearching ->
+                if (isSearching) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 18.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        OutlinedTextField(
+                            value = searchQuery,
+                            onValueChange = { searchQuery = it },
+                            placeholder = { Text("Search series, genres, studio…") },
+                            singleLine = true,
+                            shape = RoundedCornerShape(18.dp),
+                            trailingIcon = {
+                                IconButton(onClick = {
+                                    searchQuery = ""
+                                    searchOpen = false
+                                }) {
+                                    Icon(Icons.Rounded.Close, contentDescription = "Close search")
                                 }
-                                viewModel.setLibraryViewMode(nextMode)
                             },
-                            modifier = Modifier.testTag("library_view_toggle_button")
-                        ) {
-                            Icon(
-                                imageVector = if (prefs.libraryViewMode == LibraryViewMode.LIST) {
-                                    Icons.AutoMirrored.Rounded.ViewList
-                                } else {
-                                    Icons.Rounded.GridView
-                                },
-                                contentDescription = "Switch grid layout"
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("library_search_input")
+                        )
+                    }
+                } else {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 20.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(
+                                text = "Library",
+                                style = MaterialTheme.typography.headlineMedium,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Spacer(Modifier.width(10.dp))
+                            KuroBadge(
+                                text = if (selectedCategory == TAB_UPDATES) "$pendingUpdatesCount" else "${seriesList.size}"
                             )
                         }
-                        IconButton(onClick = onOpenCastSheet) {
-                            Icon(Icons.Rounded.Cast, contentDescription = "Cast devices")
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            IconButton(
+                                onClick = { searchOpen = true },
+                                modifier = Modifier.testTag("library_search_button")
+                            ) {
+                                Icon(Icons.Rounded.Search, contentDescription = "Search library")
+                            }
+                            IconButton(
+                                onClick = { showFilterSheet = true },
+                                modifier = Modifier.testTag("library_filter_button")
+                            ) {
+                                Icon(
+                                    Icons.Rounded.FilterList,
+                                    contentDescription = "Filter and sort",
+                                    tint = if (activeFilter != LibraryFilterOption.ALL) {
+                                        MaterialTheme.colorScheme.primary
+                                    } else {
+                                        MaterialTheme.colorScheme.onSurface
+                                    }
+                                )
+                            }
+                            IconButton(
+                                onClick = {
+                                    val nextMode = when (prefs.libraryViewMode) {
+                                        LibraryViewMode.GRID_2 -> LibraryViewMode.GRID_3
+                                        LibraryViewMode.GRID_3 -> LibraryViewMode.LIST
+                                        LibraryViewMode.LIST -> LibraryViewMode.GRID_2
+                                    }
+                                    viewModel.setLibraryViewMode(nextMode)
+                                },
+                                modifier = Modifier.testTag("library_view_toggle_button")
+                            ) {
+                                Icon(
+                                    imageVector = if (prefs.libraryViewMode == LibraryViewMode.LIST) {
+                                        Icons.AutoMirrored.Rounded.ViewList
+                                    } else {
+                                        Icons.Rounded.GridView
+                                    },
+                                    contentDescription = "Switch grid layout"
+                                )
+                            }
+                            IconButton(onClick = onOpenCastSheet) {
+                                Icon(Icons.Rounded.Cast, contentDescription = "Cast devices")
+                            }
                         }
                     }
                 }
             }
 
-            // Category Tabs + Cloud Auto-Indexer Updates Feed Pill
+            // Borderless Tonal Category Rail + Cloud Auto-Indexer Updates Feed Pill
             val allTabs = remember(categories) { listOf("All", TAB_UPDATES) + categories }
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
                     .horizontalScroll(rememberScrollState())
-                    .padding(horizontal = 18.dp, vertical = 4.dp),
+                    .padding(horizontal = 20.dp, vertical = 4.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 allTabs.forEach { cat ->
                     val count = if (cat == TAB_UPDATES) pendingUpdatesCount else (categoryCounts[cat] ?: 0)
                     val selected = selectedCategory.equals(cat, ignoreCase = true)
+                    val bg by animateColorAsState(
+                        targetValue = if (selected) {
+                            MaterialTheme.colorScheme.primary
+                        } else {
+                            MaterialTheme.colorScheme.surfaceContainerLow
+                        },
+                        animationSpec = KuroMotion.fastTween(),
+                        label = "cat_bg_$cat"
+                    )
+                    val fg by animateColorAsState(
+                        targetValue = if (selected) {
+                            MaterialTheme.colorScheme.onPrimary
+                        } else {
+                            MaterialTheme.colorScheme.onSurface
+                        },
+                        animationSpec = KuroMotion.fastTween(),
+                        label = "cat_fg_$cat"
+                    )
                     Surface(
-                        shape = RoundedCornerShape(50),
-                        color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
+                        shape = CircleShape,
+                        color = bg,
                         modifier = Modifier
                             .kuroBounceClick(pressedScale = 0.94f) { selectedCategory = cat }
                             .testTag("category_tab_${cat.lowercase().replace(" ", "_")}")
                     ) {
                         Row(
-                            modifier = Modifier.padding(horizontal = 13.dp, vertical = 7.dp),
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
@@ -301,26 +349,36 @@ fun LibraryScreen(
                             Text(
                                 text = cat,
                                 style = MaterialTheme.typography.labelLarge,
-                                color = if (selected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface,
+                                color = fg,
                                 fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
                             )
                             Text(
                                 text = "$count",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = if (selected) MaterialTheme.colorScheme.onPrimary.copy(alpha = 0.85f) else MaterialTheme.colorScheme.onSurfaceVariant
+                                style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                                color = if (selected) {
+                                    MaterialTheme.colorScheme.onPrimary.copy(alpha = 0.82f)
+                                } else {
+                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                }
                             )
                         }
                     }
                 }
                 IconButton(
                     onClick = { showAddCategoryDialog = true },
-                    modifier = Modifier.size(34.dp).testTag("add_category_button")
+                    modifier = Modifier
+                        .size(36.dp)
+                        .testTag("add_category_button")
                 ) {
-                    Icon(Icons.Rounded.CreateNewFolder, contentDescription = "Add category", tint = MaterialTheme.colorScheme.primary)
+                    Icon(
+                        Icons.Rounded.CreateNewFolder,
+                        contentDescription = "Add category",
+                        tint = MaterialTheme.colorScheme.primary
+                    )
                 }
             }
 
-            // Pull-to-refresh wraps both Updates Feed and Series Library Grid
+            // Pull-to-refresh wraps both Cloud Updates Feed and Series Library Grid
             PullToRefreshBox(
                 isRefreshing = isScanningUpdates,
                 onRefresh = { viewModel.scanCloudBucketsNow() },
@@ -330,10 +388,10 @@ fun LibraryScreen(
                     targetState = selectedCategory == TAB_UPDATES,
                     transitionSpec = {
                         val dir = if (targetState) 1 else -1
-                        (fadeIn(spring(stiffness = Spring.StiffnessMediumLow)) +
-                            slideInHorizontally(spring(stiffness = Spring.StiffnessMediumLow)) { dir * it / 8 }) togetherWith
-                            (fadeOut(spring(stiffness = Spring.StiffnessMedium)) +
-                                slideOutHorizontally(spring(stiffness = Spring.StiffnessMedium)) { -dir * it / 8 })
+                        (fadeIn(KuroMotion.standardTween()) +
+                            slideInHorizontally(KuroMotion.spatialSpring()) { dir * it / 10 }) togetherWith
+                            (fadeOut(KuroMotion.fastTween()) +
+                                slideOutHorizontally(KuroMotion.spatialSpring()) { -dir * it / 10 })
                     },
                     label = "library_updates_switch",
                     modifier = Modifier.fillMaxSize()
@@ -354,31 +412,42 @@ fun LibraryScreen(
                             onDismissUpdate = { id -> viewModel.dismissCloudUpdate(id) }
                         )
                     } else {
-                        // Series Poster Grid + Continue Watching Rail
                         LazyVerticalGrid(
                             columns = GridCells.Fixed(gridColumns),
-                            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 10.dp, bottom = listBottomPadding),
+                            contentPadding = PaddingValues(
+                                start = 18.dp,
+                                end = 18.dp,
+                                top = 12.dp,
+                                bottom = listBottomPadding
+                            ),
                             horizontalArrangement = Arrangement.spacedBy(12.dp),
-                            verticalArrangement = Arrangement.spacedBy(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(14.dp),
                             modifier = Modifier.fillMaxSize()
                         ) {
-                            // Continue Watching Horizontal Rail
+                            // Structured Continue Watching Horizontal Rail
                             if (continueWatching.isNotEmpty() && selectedCategory == "All" && searchQuery.isBlank()) {
-                                item(span = { GridItemSpan(gridColumns) }, key = "continue_watching_rail") {
-                                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                        Text(
-                                            "Continue Watching",
-                                            style = MaterialTheme.typography.titleSmall,
-                                            color = MaterialTheme.colorScheme.primary,
-                                            fontWeight = FontWeight.Bold
+                                item(
+                                    span = { GridItemSpan(gridColumns) },
+                                    key = "continue_watching_rail",
+                                    contentType = "continue_watching_rail"
+                                ) {
+                                    Column(
+                                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                                        modifier = Modifier.padding(bottom = 4.dp)
+                                    ) {
+                                        KuroSectionHeader(
+                                            title = "Continue Watching",
+                                            subtitle = "Pick up right where you paused"
                                         )
-                                        Row(
-                                            modifier = Modifier
-                                                .fillMaxWidth()
-                                                .horizontalScroll(rememberScrollState()),
-                                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                        LazyRow(
+                                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                            modifier = Modifier.fillMaxWidth()
                                         ) {
-                                            continueWatching.forEach { item ->
+                                            items(
+                                                items = continueWatching,
+                                                key = { "cw_${it.id}" },
+                                                contentType = { "cw_card" }
+                                            ) { item ->
                                                 ContinueWatchingCard(
                                                     item = item,
                                                     onClick = {
@@ -392,53 +461,47 @@ fun LibraryScreen(
                                 }
                             }
 
-                            // Empty State
+                            // Editorial Empty State with Theme-Tinted Airbnb Lottie
                             if (seriesList.isEmpty()) {
-                                item(span = { GridItemSpan(gridColumns) }, key = "empty_library") {
-                                    GlassCard(
+                                item(
+                                    span = { GridItemSpan(gridColumns) },
+                                    key = "empty_library",
+                                    contentType = "empty_library"
+                                ) {
+                                    KuroSurfaceCard(
                                         modifier = Modifier
                                             .fillMaxWidth()
-                                            .padding(top = 24.dp),
-                                        contentPadding = PaddingValues(22.dp)
+                                            .padding(top = 16.dp),
+                                        contentPadding = PaddingValues(8.dp)
                                     ) {
-                                        Column(
-                                            horizontalAlignment = Alignment.CenterHorizontally,
-                                            verticalArrangement = Arrangement.spacedBy(10.dp),
-                                            modifier = Modifier.fillMaxWidth()
-                                        ) {
-                                            Icon(
-                                                Icons.Rounded.Movie,
-                                                contentDescription = null,
-                                                tint = MaterialTheme.colorScheme.primary,
-                                                modifier = Modifier.size(44.dp)
-                                            )
-                                            Text(
-                                                "Your Library is Ready",
-                                                style = MaterialTheme.typography.titleLarge,
-                                                fontWeight = FontWeight.Bold
-                                            )
-                                            Text(
-                                                "Import videos from Cloudflare R2, AWS S3, DigitalOcean Spaces, Backblaze B2, MinIO, direct URLs, or local files. Pull down anytime to scan cloud buckets.",
-                                                style = MaterialTheme.typography.bodyMedium,
-                                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                                            )
-                                            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                        KuroEmptyState(
+                                            title = "Your Cinema Shelf Awaits",
+                                            body = "Stream directly from Cloudflare R2, AWS S3, DigitalOcean Spaces, Backblaze B2, MinIO, URLs, or local files. Pull down anytime to auto-index buckets.",
+                                            lottie = KuroLottieVisual.EMPTY_STATE,
+                                            fallbackIcon = Icons.Rounded.Movie,
+                                            actions = {
                                                 Button(onClick = { showAddMediaDialog = true }) {
                                                     Icon(Icons.Rounded.Add, null, modifier = Modifier.size(18.dp))
                                                     Spacer(Modifier.width(6.dp))
                                                     Text("Add URL")
                                                 }
-                                                OutlinedButton(onClick = { localFilePicker.launch(arrayOf("video/*", "audio/*")) }) {
+                                                OutlinedButton(
+                                                    onClick = { localFilePicker.launch(arrayOf("video/*", "audio/*")) }
+                                                ) {
                                                     Icon(Icons.Rounded.FolderOpen, null, modifier = Modifier.size(18.dp))
                                                     Spacer(Modifier.width(6.dp))
                                                     Text("Local File")
                                                 }
                                             }
-                                        }
+                                        )
                                     }
                                 }
                             } else {
-                                items(seriesList, key = { it.seriesKey }) { series ->
+                                items(
+                                    items = seriesList,
+                                    key = { it.seriesKey },
+                                    contentType = { if (prefs.libraryViewMode == LibraryViewMode.LIST) "series_row" else "series_poster" }
+                                ) { series ->
                                     if (prefs.libraryViewMode == LibraryViewMode.LIST) {
                                         SeriesListRowCard(
                                             series = series,
@@ -467,9 +530,10 @@ fun LibraryScreen(
             }
         }
 
-        // Add Media FAB — dynamically clears the swipe-dismissible Mini-Player Pill with spring motion
+        // Add Media FAB — tracks exact measured floating dock + mini-player height
         FloatingActionButton(
             onClick = { showAddMediaDialog = true },
+            shape = RoundedCornerShape(18.dp),
             containerColor = MaterialTheme.colorScheme.primary,
             contentColor = MaterialTheme.colorScheme.onPrimary,
             modifier = Modifier
@@ -481,87 +545,93 @@ fun LibraryScreen(
         }
     }
 
-    // Filter & Sort Bottom Sheet
-    if (showFilterSheet) {
-        val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-        ModalBottomSheet(
-            onDismissRequest = { showFilterSheet = false },
-            sheetState = sheetState,
-            containerColor = MaterialTheme.colorScheme.surface
-        ) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 20.dp, vertical = 10.dp),
-                verticalArrangement = Arrangement.spacedBy(14.dp)
+    // Filter & Sort Compose Unstyled Bottom Sheet
+    KuroBottomSheet(
+        visible = showFilterSheet,
+        onDismiss = { showFilterSheet = false },
+        title = "Filter & Sort"
+    ) {
+        Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
+            Text(
+                "Filter Library",
+                style = MaterialTheme.typography.titleSmall,
+                color = MaterialTheme.colorScheme.primary,
+                fontWeight = FontWeight.SemiBold
+            )
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
-                Text("Filter Library", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    LibraryFilterOption.entries.forEach { opt ->
-                        FilterChip(
-                            selected = activeFilter == opt,
-                            onClick = { activeFilter = opt },
-                            label = { Text(opt.label) }
-                        )
-                    }
+                LibraryFilterOption.entries.forEach { opt ->
+                    FilterChip(
+                        selected = activeFilter == opt,
+                        onClick = { activeFilter = opt },
+                        label = { Text(opt.label) }
+                    )
                 }
-                Text("Sort By", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    LibrarySortOption.entries.forEach { sort ->
-                        FilterChip(
-                            selected = prefs.librarySortOption == sort,
-                            onClick = { viewModel.setLibrarySortOption(sort) },
-                            label = { Text(sort.label) }
-                        )
-                    }
+            }
+            Text(
+                "Sort Order",
+                style = MaterialTheme.typography.titleSmall,
+                color = MaterialTheme.colorScheme.primary,
+                fontWeight = FontWeight.SemiBold
+            )
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                LibrarySortOption.entries.forEach { sort ->
+                    FilterChip(
+                        selected = prefs.librarySortOption == sort,
+                        onClick = { viewModel.setLibrarySortOption(sort) },
+                        label = { Text(sort.label) }
+                    )
                 }
-                Spacer(Modifier.height(24.dp))
             }
         }
     }
 
-    if (showAddMediaDialog) {
-        AddMediaDialog(
-            categories = categories,
-            defaultCategory = if (selectedCategory == "All" || selectedCategory == TAB_UPDATES) "Watching" else selectedCategory,
-            onPickLocalFile = {
-                showAddMediaDialog = false
-                localFilePicker.launch(arrayOf("video/*", "audio/*"))
-            },
-            onDismiss = { showAddMediaDialog = false },
-            onAdd = { title, url, sourceType, mediaKind, category ->
-                viewModel.addMediaItem(title, url, sourceType, mediaKind, category)
-                showAddMediaDialog = false
-            }
-        )
-    }
+    AddMediaDialog(
+        visible = showAddMediaDialog,
+        categories = categories,
+        defaultCategory = if (selectedCategory == "All" || selectedCategory == TAB_UPDATES) "Watching" else selectedCategory,
+        onPickLocalFile = {
+            showAddMediaDialog = false
+            localFilePicker.launch(arrayOf("video/*", "audio/*"))
+        },
+        onDismiss = { showAddMediaDialog = false },
+        onAdd = { title, url, sourceType, mediaKind, category ->
+            viewModel.addMediaItem(title, url, sourceType, mediaKind, category)
+            showAddMediaDialog = false
+        }
+    )
 
-    if (showAddCategoryDialog) {
-        var catName by remember { mutableStateOf("") }
-        AlertDialog(
-            onDismissRequest = { showAddCategoryDialog = false },
-            title = { Text("New Library Category") },
-            text = {
-                OutlinedTextField(
-                    value = catName,
-                    onValueChange = { catName = it },
-                    label = { Text("Category Name (e.g. Spring 2026)") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
-                )
-            },
-            confirmButton = {
-                Button(
-                    enabled = catName.isNotBlank(),
-                    onClick = {
-                        viewModel.addCustomCategory(catName)
-                        showAddCategoryDialog = false
-                    }
-                ) { Text("Create") }
-            },
-            dismissButton = {
-                TextButton(onClick = { showAddCategoryDialog = false }) { Text("Cancel") }
-            }
+    var catName by remember(showAddCategoryDialog) { mutableStateOf("") }
+    KuroDialog(
+        visible = showAddCategoryDialog,
+        onDismissRequest = { showAddCategoryDialog = false },
+        title = "New Category",
+        subtitle = "Group anime, films, or seasonal collections.",
+        confirmAction = {
+            Button(
+                enabled = catName.isNotBlank(),
+                onClick = {
+                    viewModel.addCustomCategory(catName)
+                    showAddCategoryDialog = false
+                }
+            ) { Text("Create") }
+        },
+        dismissAction = {
+            TextButton(onClick = { showAddCategoryDialog = false }) { Text("Cancel") }
+        }
+    ) {
+        OutlinedTextField(
+            value = catName,
+            onValueChange = { catName = it },
+            label = { Text("Category Name (e.g. Spring 2026)") },
+            singleLine = true,
+            shape = RoundedCornerShape(14.dp),
+            modifier = Modifier.fillMaxWidth()
         )
     }
 }
@@ -570,32 +640,42 @@ fun LibraryScreen(
 private fun CloudUpdatesFeedList(
     updates: List<CloudUpdateItem>,
     isScanning: Boolean,
-    bottomPadding: androidx.compose.ui.unit.Dp,
+    bottomPadding: Dp,
     onScanNow: () -> Unit,
     onImportAndPlay: (CloudUpdateItem) -> Unit,
     onImportOnly: (CloudUpdateItem) -> Unit,
     onDismissUpdate: (String) -> Unit
 ) {
     LazyColumn(
-        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 10.dp, bottom = bottomPadding),
+        contentPadding = PaddingValues(start = 18.dp, end = 18.dp, top = 12.dp, bottom = bottomPadding),
         verticalArrangement = Arrangement.spacedBy(12.dp),
-        modifier = Modifier.fillMaxSize().testTag("cloud_updates_feed_list")
+        modifier = Modifier
+            .fillMaxSize()
+            .testTag("cloud_updates_feed_list")
     ) {
-        item(key = "updates_header_card") {
-            GlassCard(modifier = Modifier.fillMaxWidth(), contentPadding = PaddingValues(16.dp)) {
+        item(key = "updates_header_card", contentType = "updates_header") {
+            KuroSurfaceCard(
+                modifier = Modifier.fillMaxWidth(),
+                contentPadding = PaddingValues(16.dp)
+            ) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
-                    Column(modifier = Modifier.weight(1f).padding(end = 10.dp)) {
+                    Column(
+                        modifier = Modifier
+                            .weight(1f)
+                            .padding(end = 12.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
                         Text(
                             "Cloud Bucket Auto-Indexer",
                             style = MaterialTheme.typography.titleMedium,
                             fontWeight = FontWeight.Bold
                         )
                         Text(
-                            "Recursively discovers new anime & media uploads across your R2, S3, Spaces, B2 & MinIO buckets.",
+                            "Recursively discovers new uploads across your R2, S3, Spaces, B2 & MinIO buckets.",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -613,29 +693,35 @@ private fun CloudUpdatesFeedList(
             }
         }
 
-        if (updates.isEmpty()) {
-            item(key = "updates_empty") {
-                GlassCard(modifier = Modifier.fillMaxWidth(), contentPadding = PaddingValues(20.dp)) {
-                    Column(
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Icon(Icons.Rounded.CloudDownload, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(36.dp))
-                        Text("No New Bucket Uploads Yet", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-                        Text(
-                            "Add an S3/R2 storage source in Studio Settings, then tap Scan or pull down to index new episodes automatically.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
+        if (isScanning && updates.isEmpty()) {
+            items(3, key = { "shimmer_$it" }, contentType = { "shimmer" }) {
+                KuroSurfaceCard(modifier = Modifier.fillMaxWidth()) {
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            KuroShimmerBox(modifier = Modifier.size(width = 58.dp, height = 20.dp), shape = CircleShape)
+                            KuroShimmerBox(modifier = Modifier.size(width = 48.dp, height = 20.dp), shape = CircleShape)
+                        }
+                        KuroShimmerBox(modifier = Modifier.fillMaxWidth(0.72f).height(18.dp))
+                        KuroShimmerBox(modifier = Modifier.fillMaxWidth(0.48f).height(13.dp))
                     }
                 }
             }
+        } else if (updates.isEmpty()) {
+            item(key = "updates_empty", contentType = "updates_empty") {
+                KuroSurfaceCard(modifier = Modifier.fillMaxWidth(), contentPadding = PaddingValues(8.dp)) {
+                    KuroEmptyState(
+                        title = "No New Cloud Uploads",
+                        body = "Add an S3 or R2 storage profile in Studio, then tap Scan or pull down to index fresh episodes automatically.",
+                        lottie = KuroLottieVisual.SCAN_RADAR,
+                        fallbackIcon = Icons.Rounded.CloudDownload
+                    )
+                }
+            }
         } else {
-            items(updates, key = { it.id }) { update ->
-                GlassCard(
+            items(updates, key = { it.id }, contentType = { "update_item" }) { update ->
+                KuroSurfaceCard(
                     modifier = Modifier.fillMaxWidth(),
-                    contentPadding = PaddingValues(14.dp),
+                    contentPadding = PaddingValues(16.dp),
                     onClick = { onImportAndPlay(update) }
                 ) {
                     Row(
@@ -643,20 +729,28 @@ private fun CloudUpdatesFeedList(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
-                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(5.dp)) {
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(6.dp)
                             ) {
-                                GlassTagPill(text = update.providerBadge)
+                                KuroBadge(text = update.providerBadge)
                                 if (update.episodeNumber > 0) {
-                                    GlassTagPill(text = "EP ${update.episodeNumber}")
+                                    KuroBadge(text = "EP ${update.episodeNumber}")
                                 }
                                 if (update.resolution.isNotBlank()) {
-                                    GlassTagPill(text = update.resolution)
+                                    KuroBadge(
+                                        text = update.resolution,
+                                        containerColor = MaterialTheme.colorScheme.surfaceContainerHighest,
+                                        contentColor = MaterialTheme.colorScheme.onSurface
+                                    )
                                 }
                                 if (update.importedToLibrary) {
-                                    GlassTagPill(text = "IN LIBRARY", accent = MaterialTheme.colorScheme.secondary)
+                                    KuroBadge(
+                                        text = "IN LIBRARY",
+                                        containerColor = MaterialTheme.colorScheme.secondaryContainer,
+                                        contentColor = MaterialTheme.colorScheme.onSecondaryContainer
+                                    )
                                 }
                             }
                             Text(
@@ -668,7 +762,7 @@ private fun CloudUpdatesFeedList(
                             )
                             Text(
                                 text = "${update.displayName} • ${(update.sizeBytes / (1024 * 1024)).coerceAtLeast(1)} MB",
-                                style = MaterialTheme.typography.bodySmall,
+                                style = MaterialTheme.typography.bodySmall.copy(fontFeatureSettings = "tnum"),
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
@@ -706,82 +800,114 @@ private fun SeriesPosterCard(
     onOpenDetail: () -> Unit,
     onQuickPlay: () -> Unit
 ) {
+    val context = LocalContext.current
+    val scheme = MaterialTheme.colorScheme
+    val imageRequest = remember(series.coverUrl) {
+        if (series.coverUrl.isNotBlank()) {
+            ImageRequest.Builder(context)
+                .data(series.coverUrl)
+                .size(Size(420, 630))
+                .crossfade(true)
+                .build()
+        } else null
+    }
+
     Box(
         modifier = Modifier
             .fillMaxWidth()
             .aspectRatio(2f / 3f)
-            .kuroBounceClick(pressedScale = 0.96f, onClick = onOpenDetail)
-            .clip(RoundedCornerShape(16.dp))
-            .background(MaterialTheme.colorScheme.surfaceVariant)
+            .kuroBounceClick(pressedScale = 0.962f, onClick = onOpenDetail)
+            .clip(RoundedCornerShape(18.dp))
+            .background(scheme.surfaceContainerLow)
             .testTag("series_card_${series.seriesKey.take(16)}")
     ) {
-        if (series.coverUrl.isNotBlank()) {
+        if (imageRequest != null) {
             AsyncImage(
-                model = series.coverUrl,
+                model = imageRequest,
                 contentDescription = series.title,
                 contentScale = ContentScale.Crop,
                 modifier = Modifier.fillMaxSize()
             )
         } else {
+            // Editorial typographic fallback art
             Box(
                 modifier = Modifier
                     .fillMaxSize()
                     .background(
                         Brush.linearGradient(
                             listOf(
-                                MaterialTheme.colorScheme.surfaceVariant,
-                                MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)
+                                scheme.surfaceContainerHigh,
+                                scheme.primaryContainer.copy(alpha = 0.42f),
+                                scheme.surfaceContainerLow
                             )
                         )
                     ),
                 contentAlignment = Alignment.Center
             ) {
-                Icon(
-                    Icons.Rounded.Movie,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.primary.copy(alpha = 0.7f),
-                    modifier = Modifier.size(38.dp)
-                )
+                val initials = series.title
+                    .split(" ", ".", "_", "-")
+                    .filter { it.isNotBlank() }
+                    .take(2)
+                    .joinToString("") { it.first().uppercase() }
+                    .ifBlank { "K" }
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Surface(
+                        shape = CircleShape,
+                        color = scheme.primary.copy(alpha = 0.14f),
+                        modifier = Modifier.size(if (compact) 42.dp else 54.dp)
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Text(
+                                text = initials,
+                                style = if (compact) MaterialTheme.typography.titleMedium else MaterialTheme.typography.headlineSmall,
+                                color = scheme.primary,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                    }
+                }
             }
         }
 
-        // Bottom Title Readability Gradient
+        // Smooth bottom readability gradient
         Box(
             modifier = Modifier
                 .fillMaxSize()
                 .background(
                     Brush.verticalGradient(
                         0f to Color.Transparent,
-                        0.55f to Color.Transparent,
+                        0.50f to Color.Transparent,
                         1f to Color.Black.copy(alpha = 0.88f)
                     )
                 )
         )
 
-        // Top-Left Unwatched Count Badge (Mint Pill)
+        // Top-Left Unwatched Count Pill (Theme-Aware)
         if (series.unwatchedCount > 0) {
             Surface(
                 shape = RoundedCornerShape(8.dp),
-                color = Color(0xFFCCFFEE),
+                color = scheme.primary,
                 modifier = Modifier
                     .align(Alignment.TopStart)
                     .padding(8.dp)
             ) {
                 Text(
                     text = "${series.unwatchedCount}",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = Color(0xFF04201A),
+                    style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                    color = scheme.onPrimary,
                     fontWeight = FontWeight.ExtraBold,
                     modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
                 )
             }
         }
 
-        // Top-Right Storage Source Badge
+        // Top-Right Quiet Borderless Source Badge
         Surface(
             shape = RoundedCornerShape(8.dp),
-            color = Color.Black.copy(alpha = 0.68f),
-            border = BorderStroke(0.75.dp, Color(0xFFCCFFEE).copy(alpha = 0.45f)),
+            color = Color.Black.copy(alpha = 0.64f),
             modifier = Modifier
                 .align(Alignment.TopEnd)
                 .padding(8.dp)
@@ -789,18 +915,18 @@ private fun SeriesPosterCard(
             Text(
                 text = series.sourceType.badge,
                 style = MaterialTheme.typography.labelSmall,
-                color = Color(0xFFCCFFEE),
-                fontWeight = FontWeight.Bold,
-                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                color = scheme.primary,
+                fontWeight = FontWeight.SemiBold,
+                modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
             )
         }
 
-        // Bottom Title + One-Tap Quick-Resume Play Button
+        // Bottom Title + One-Tap Quick-Resume Play Pill
         Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .align(Alignment.BottomCenter)
-                .padding(horizontal = 9.dp, vertical = 9.dp),
+                .padding(horizontal = 10.dp, vertical = 10.dp),
             verticalAlignment = Alignment.Bottom,
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
@@ -811,11 +937,13 @@ private fun SeriesPosterCard(
                 fontWeight = FontWeight.SemiBold,
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f).padding(end = 6.dp)
+                modifier = Modifier
+                    .weight(1f)
+                    .padding(end = 6.dp)
             )
             Surface(
                 shape = RoundedCornerShape(10.dp),
-                color = Color(0xFFCCFFEE),
+                color = scheme.primary,
                 modifier = Modifier
                     .size(if (compact) 30.dp else 36.dp)
                     .clickable(onClick = onQuickPlay)
@@ -824,7 +952,7 @@ private fun SeriesPosterCard(
                     Icon(
                         Icons.Rounded.PlayArrow,
                         contentDescription = "Quick resume ${series.title}",
-                        tint = Color(0xFF04201A),
+                        tint = scheme.onPrimary,
                         modifier = Modifier.size(if (compact) 18.dp else 22.dp)
                     )
                 }
@@ -839,35 +967,67 @@ private fun SeriesListRowCard(
     onOpenDetail: () -> Unit,
     onQuickPlay: () -> Unit
 ) {
-    GlassCard(
+    val context = LocalContext.current
+    KuroSurfaceCard(
         modifier = Modifier.fillMaxWidth(),
         contentPadding = PaddingValues(12.dp),
         onClick = onOpenDetail
     ) {
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            modifier = Modifier.fillMaxWidth()
+        ) {
             Box(
                 modifier = Modifier
-                    .size(width = 56.dp, height = 78.dp)
-                    .clip(RoundedCornerShape(10.dp))
-                    .background(MaterialTheme.colorScheme.surfaceVariant),
+                    .size(width = 54.dp, height = 76.dp)
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(MaterialTheme.colorScheme.surfaceContainerHigh),
                 contentAlignment = Alignment.Center
             ) {
                 if (series.coverUrl.isNotBlank()) {
-                    AsyncImage(model = series.coverUrl, contentDescription = series.title, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
+                    AsyncImage(
+                        model = ImageRequest.Builder(context)
+                            .data(series.coverUrl)
+                            .size(Size(180, 260))
+                            .crossfade(true)
+                            .build(),
+                        contentDescription = series.title,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.fillMaxSize()
+                    )
                 } else {
                     Icon(Icons.Rounded.Movie, null, tint = MaterialTheme.colorScheme.primary)
                 }
             }
             Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                Text(series.title, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(
+                    series.title,
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
                 Text(
                     "${series.totalEpisodes} ep • ${series.unwatchedCount} unwatched • ${series.sourceType.badge}",
-                    style = MaterialTheme.typography.bodySmall,
+                    style = MaterialTheme.typography.bodySmall.copy(fontFeatureSettings = "tnum"),
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
-            IconButton(onClick = onQuickPlay) {
-                Icon(Icons.Rounded.PlayArrow, contentDescription = "Resume", tint = MaterialTheme.colorScheme.primary)
+            Surface(
+                shape = CircleShape,
+                color = MaterialTheme.colorScheme.primaryContainer,
+                modifier = Modifier
+                    .size(40.dp)
+                    .clickable(onClick = onQuickPlay)
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Icon(
+                        Icons.Rounded.PlayArrow,
+                        contentDescription = "Resume",
+                        tint = MaterialTheme.colorScheme.onPrimaryContainer
+                    )
+                }
             }
         }
     }
@@ -878,106 +1038,182 @@ private fun ContinueWatchingCard(
     item: LibraryItem,
     onClick: () -> Unit
 ) {
-    GlassCard(
-        modifier = Modifier.width(204.dp),
-        contentPadding = PaddingValues(12.dp),
+    val context = LocalContext.current
+    val scheme = MaterialTheme.colorScheme
+    KuroSurfaceCard(
+        modifier = Modifier
+            .width(244.dp)
+            .height(92.dp),
+        shape = RoundedCornerShape(18.dp),
+        containerColor = scheme.surfaceContainerLow,
+        contentPadding = PaddingValues(10.dp),
         onClick = onClick
     ) {
-        Text(
-            item.title,
-            style = MaterialTheme.typography.labelLarge,
-            fontWeight = FontWeight.SemiBold,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis
-        )
-        Spacer(Modifier.height(4.dp))
-        Text(
-            "${formatTimeCompact(item.lastPositionMs)} / ${formatTimeCompact(item.durationMs)}",
-            style = MaterialTheme.typography.labelSmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant
-        )
-        Spacer(Modifier.height(8.dp))
-        LinearProgressIndicator(
-            progress = { item.progressFraction },
-            color = MaterialTheme.colorScheme.primary,
-            trackColor = MaterialTheme.colorScheme.surfaceVariant,
-            modifier = Modifier.fillMaxWidth().height(4.dp).clip(CircleShape)
-        )
+        Row(
+            modifier = Modifier.fillMaxSize(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            // Left thumbnail box
+            Box(
+                modifier = Modifier
+                    .width(54.dp)
+                    .fillMaxHeight()
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(scheme.surfaceContainerHigh),
+                contentAlignment = Alignment.Center
+            ) {
+                if (item.coverUrl.isNotBlank()) {
+                    AsyncImage(
+                        model = ImageRequest.Builder(context)
+                            .data(item.coverUrl)
+                            .size(Size(180, 240))
+                            .crossfade(true)
+                            .build(),
+                        contentDescription = item.title,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.fillMaxSize()
+                    )
+                } else {
+                    Icon(
+                        Icons.Rounded.PlayArrow,
+                        contentDescription = null,
+                        tint = scheme.primary,
+                        modifier = Modifier.size(24.dp)
+                    )
+                }
+            }
+
+            // Right structured text hierarchy — zero overlap possible
+            Column(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxHeight(),
+                verticalArrangement = Arrangement.SpaceBetween
+            ) {
+                Text(
+                    text = item.title,
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.SemiBold,
+                    color = scheme.onSurface,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                    Text(
+                        text = "${formatTimeCompact(item.lastPositionMs)} / ${formatTimeCompact(item.durationMs)}",
+                        style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                        color = scheme.onSurfaceVariant,
+                        maxLines = 1
+                    )
+                    LinearProgressIndicator(
+                        progress = { item.progressFraction.coerceIn(0f, 1f) },
+                        color = scheme.primary,
+                        trackColor = scheme.surfaceContainerHighest,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(4.dp)
+                            .clip(CircleShape)
+                    )
+                }
+            }
+        }
     }
 }
 
 @Composable
 private fun AddMediaDialog(
+    visible: Boolean,
     categories: List<String>,
     defaultCategory: String,
     onPickLocalFile: () -> Unit,
     onDismiss: () -> Unit,
     onAdd: (title: String, url: String, sourceType: MediaSourceType, mediaKind: MediaKind, category: String) -> Unit
 ) {
-    var title by remember { mutableStateOf("") }
-    var url by remember { mutableStateOf("") }
-    var sourceType by remember { mutableStateOf(MediaSourceType.CLOUDFLARE_R2) }
-    var category by remember { mutableStateOf(defaultCategory) }
+    var title by remember(visible) { mutableStateOf("") }
+    var url by remember(visible) { mutableStateOf("") }
+    var sourceType by remember(visible) { mutableStateOf(MediaSourceType.CLOUDFLARE_R2) }
+    var category by remember(visible, defaultCategory) { mutableStateOf(defaultCategory) }
 
-    AlertDialog(
+    KuroDialog(
+        visible = visible,
         onDismissRequest = onDismiss,
-        title = { Text("Add Media to Library") },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                OutlinedButton(onClick = onPickLocalFile, modifier = Modifier.fillMaxWidth()) {
-                    Icon(Icons.Rounded.FolderOpen, null, modifier = Modifier.size(18.dp))
-                    Spacer(Modifier.width(8.dp))
-                    Text("Pick Local Video / Audio File")
-                }
-                OutlinedTextField(
-                    value = title,
-                    onValueChange = { title = it },
-                    label = { Text("Filename or Title (auto-matches AniList)") },
-                    placeholder = { Text("[SubsPlease] Frieren - 01 (1080p).mkv") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth().testTag("add_media_title_input")
-                )
-                OutlinedTextField(
-                    value = url,
-                    onValueChange = { url = it },
-                    label = { Text("Stream URL (R2, S3, DO, B2, HTTP, Magnet)") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth().testTag("add_media_url_input")
-                )
-                Row(
-                    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    listOf(
-                        MediaSourceType.CLOUDFLARE_R2,
-                        MediaSourceType.AWS_S3,
-                        MediaSourceType.DIGITALOCEAN_SPACES,
-                        MediaSourceType.BACKBLAZE_B2,
-                        MediaSourceType.CUSTOM_S3,
-                        MediaSourceType.WEBDAV_HTTP
-                    ).forEach { st ->
-                        FilterChip(selected = sourceType == st, onClick = { sourceType = st }, label = { Text(st.badge) })
-                    }
-                }
-                Row(
-                    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    categories.forEach { cat ->
-                        FilterChip(selected = category == cat, onClick = { category = cat }, label = { Text(cat) })
-                    }
-                }
-            }
-        },
-        confirmButton = {
+        title = "Add Media",
+        subtitle = "Import a local video/audio file or attach a direct cloud stream URL.",
+        confirmAction = {
             Button(
                 enabled = url.isNotBlank(),
                 onClick = { onAdd(title, url, sourceType, MediaKind.VIDEO, category) },
                 modifier = Modifier.testTag("confirm_add_media_button")
             ) { Text("Add") }
         },
-        dismissButton = {
+        dismissAction = {
             TextButton(onClick = onDismiss) { Text("Cancel") }
         }
-    )
+    ) {
+        OutlinedButton(
+            onClick = onPickLocalFile,
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Icon(Icons.Rounded.FolderOpen, null, modifier = Modifier.size(18.dp))
+            Spacer(Modifier.width(8.dp))
+            Text("Pick Local Video / Audio File")
+        }
+        OutlinedTextField(
+            value = title,
+            onValueChange = { title = it },
+            label = { Text("Filename or Title (auto-matches AniList)") },
+            placeholder = { Text("[SubsPlease] Frieren - 01 (1080p).mkv") },
+            singleLine = true,
+            shape = RoundedCornerShape(14.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag("add_media_title_input")
+        )
+        OutlinedTextField(
+            value = url,
+            onValueChange = { url = it },
+            label = { Text("Stream URL (R2, S3, DO, B2, HTTP, Magnet)") },
+            singleLine = true,
+            shape = RoundedCornerShape(14.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag("add_media_url_input")
+        )
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            listOf(
+                MediaSourceType.CLOUDFLARE_R2,
+                MediaSourceType.AWS_S3,
+                MediaSourceType.DIGITALOCEAN_SPACES,
+                MediaSourceType.BACKBLAZE_B2,
+                MediaSourceType.CUSTOM_S3,
+                MediaSourceType.WEBDAV_HTTP
+            ).forEach { st ->
+                FilterChip(
+                    selected = sourceType == st,
+                    onClick = { sourceType = st },
+                    label = { Text(st.badge) }
+                )
+            }
+        }
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            categories.forEach { cat ->
+                FilterChip(
+                    selected = category == cat,
+                    onClick = { category = cat },
+                    label = { Text(cat) }
+                )
+            }
+        }
+    }
 }

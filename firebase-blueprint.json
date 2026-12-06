@@ -120,6 +120,7 @@
         "directMediaDurationMs": { "type": "integer", "description": "Duration in ms of host's local video for Direct Playback Sync." },
         "directMediaFormat": { "type": "string", "description": "Container format label (e.g. MKV, MP4)." },
         "directMediaLabel": { "type": "string", "description": "Human-friendly filename label of host's local video." },
+        "protocolVersion": { "type": "integer", "description": "Cross-platform Watch Party protocol version (2 for Kuro v1.0004+)." },
         "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp written with FieldValue.serverTimestamp()." },
         "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp written with FieldValue.serverTimestamp()." }
       },
@@ -185,6 +186,33 @@
         "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp written with FieldValue.serverTimestamp()." }
       },
       "required": ["userId", "displayName", "muted", "deafened", "speakingLevel", "sdpSignal", "iceCandidate", "memberUids", "createdAt", "updatedAt"]
+    },
+    "SyncVaultManifest": {
+      "title": "SyncVaultManifest",
+      "description": "Zero-login cross-platform passphrase sync vault manifest scoped by 128-bit PBKDF2-derived vaultId.",
+      "type": "object",
+      "properties": {
+        "schemaVersion": { "type": "integer", "description": "Kuro Sync Protocol schema version (currently 1)." },
+        "writeTokenHash": { "type": "string", "description": "Immutable Base64 SHA-256 digest of writeProof verified by Firestore Security Rules." },
+        "writeProof": { "type": "string", "description": "64-hex-char PBKDF2-derived write capability proof." },
+        "updatedAtMs": { "type": "integer", "description": "Epoch milliseconds of last vault update." },
+        "lastDeviceLabel": { "type": "string", "description": "Human-readable label of the most recent syncing device." }
+      },
+      "required": ["schemaVersion", "writeTokenHash", "writeProof", "updatedAtMs", "lastDeviceLabel"]
+    },
+    "SyncEncryptedEnvelope": {
+      "title": "SyncEncryptedEnvelope",
+      "description": "Client-side AES-256-GCM encrypted record for cross-platform Library, Watch Progress, or Bookmark sync.",
+      "type": "object",
+      "properties": {
+        "schemaVersion": { "type": "integer", "description": "Kuro Sync Protocol schema version (currently 1)." },
+        "writeProof": { "type": "string", "description": "64-hex-char write capability proof verified against parent vault writeTokenHash." },
+        "ciphertextB64": { "type": "string", "description": "Base64 AES-256-GCM ciphertext of UTF-8 JSON record (max 16384 chars)." },
+        "ivB64": { "type": "string", "description": "Base64 96-bit random GCM IV." },
+        "updatedAtMs": { "type": "integer", "description": "LWW conflict resolution timestamp in epoch milliseconds." },
+        "deleted": { "type": "boolean", "description": "Tombstone marker for cross-device deletion." }
+      },
+      "required": ["schemaVersion", "writeProof", "ciphertextB64", "ivB64", "updatedAtMs", "deleted"]
     }
   },
   "firestore": {
@@ -215,6 +243,22 @@
     "/rooms/{roomId}/voiceParticipants/{participantUid}": {
       "schema": { "$ref": "#/entities/VoiceParticipant" },
       "description": "Live voice channel participants and WebRTC signaling state."
+    },
+    "/syncVaults/{vaultId}": {
+      "schema": { "$ref": "#/entities/SyncVaultManifest" },
+      "description": "Zero-login passphrase-derived sync vault manifest (list denied)."
+    },
+    "/syncVaults/{vaultId}/library/{itemKey}": {
+      "schema": { "$ref": "#/entities/SyncEncryptedEnvelope" },
+      "description": "Client-side E2EE library items with local content:// URIs stripped."
+    },
+    "/syncVaults/{vaultId}/progress/{mediaKey}": {
+      "schema": { "$ref": "#/entities/SyncEncryptedEnvelope" },
+      "description": "Client-side E2EE watch progress records merged via LWW."
+    },
+    "/syncVaults/{vaultId}/bookmarks/{bookmarkId}": {
+      "schema": { "$ref": "#/entities/SyncEncryptedEnvelope" },
+      "description": "Client-side E2EE timestamped bookmarks with tombstone sync."
     }
   }
 }

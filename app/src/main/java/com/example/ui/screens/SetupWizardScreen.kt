@@ -6,18 +6,8 @@ import android.view.Display
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateDpAsState
-import androidx.compose.animation.core.spring
-import androidx.compose.animation.core.tween
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.slideInHorizontally
-import androidx.compose.animation.slideOutHorizontally
-import androidx.compose.animation.togetherWith
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -26,6 +16,7 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -36,6 +27,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -46,6 +39,7 @@ import androidx.compose.material.icons.automirrored.rounded.ArrowForward
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.CloudDone
+import androidx.compose.material.icons.rounded.CloudSync
 import androidx.compose.material.icons.rounded.DarkMode
 import androidx.compose.material.icons.rounded.LightMode
 import androidx.compose.material.icons.rounded.Person
@@ -54,7 +48,6 @@ import androidx.compose.material.icons.rounded.Restore
 import androidx.compose.material.icons.rounded.RocketLaunch
 import androidx.compose.material.icons.rounded.Speed
 import androidx.compose.material.icons.rounded.Tonality
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.FilterChip
@@ -71,6 +64,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -95,7 +89,13 @@ import com.example.data.model.KuroThemePreset
 import com.example.data.model.StorageProfile
 import com.example.data.model.StorageProviderType
 import com.example.data.model.SubtitleStyleConfig
+import com.example.ui.components.KuroDialog
+import com.example.ui.components.KuroLottieAccent
+import com.example.ui.components.KuroLottieVisual
+import com.example.ui.components.KuroSurfaceCard
 import com.example.ui.components.SubtitleLivePreviewBox
+import com.example.ui.theme.KuroMotion
+import kotlinx.coroutines.launch
 
 @Composable
 fun SetupWizardScreen(
@@ -109,12 +109,16 @@ fun SetupWizardScreen(
     onToggleHaptics: (Boolean) -> Unit,
     onUpdateSubtitleStyle: (SubtitleStyleConfig) -> Unit,
     onRestoreBackupUri: (Uri, String, () -> Unit) -> Unit,
+    onLinkSyncPassphrase: (String) -> Unit = {},
     onComplete: () -> Unit
 ) {
     val context = LocalContext.current
     val haptic = LocalHapticFeedback.current
-    var step by remember { mutableIntStateOf(0) }
+    val scope = rememberCoroutineScope()
+    val scheme = MaterialTheme.colorScheme
     val totalSteps = 5
+    val pagerState = rememberPagerState(initialPage = 0, pageCount = { totalSteps })
+    val step = pagerState.currentPage
 
     // Profile draft state
     var username by remember(prefs.profile.username) { mutableStateOf(prefs.profile.username) }
@@ -133,9 +137,11 @@ fun SetupWizardScreen(
     var secretKey by remember { mutableStateOf("") }
     var testResultMsg by remember { mutableStateOf<String?>(null) }
 
-    // Restore backup state
+    // Restore backup & Link Sync Vault states
     var pendingRestoreUri by remember { mutableStateOf<Uri?>(null) }
     var restorePassphrase by remember { mutableStateOf("") }
+    var showSyncLinkDialog by remember { mutableStateOf(false) }
+    var syncPassphraseDraft by remember { mutableStateOf("") }
 
     val photoPicker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
         if (uri != null) avatarUri = uri.toString()
@@ -157,8 +163,8 @@ fun SetupWizardScreen(
     }
 
     val animatedBg by animateColorAsState(
-        targetValue = MaterialTheme.colorScheme.background,
-        animationSpec = tween(360),
+        targetValue = scheme.background,
+        animationSpec = KuroMotion.standardTween(),
         label = "wizard_bg_morph"
     )
 
@@ -171,7 +177,7 @@ fun SetupWizardScreen(
             .testTag("setup_wizard_root")
     ) {
         Column(modifier = Modifier.fillMaxSize()) {
-            // Top Animated Step Indicator Bar
+            // Top Spring Step Indicator Bar
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -185,7 +191,7 @@ fun SetupWizardScreen(
                         val done = index < step
                         val pillWidth by animateDpAsState(
                             targetValue = if (active) 34.dp else 10.dp,
-                            animationSpec = spring(dampingRatio = Spring.DampingRatioMediumBouncy),
+                            animationSpec = KuroMotion.spatialSpring(),
                             label = "step_dot_$index"
                         )
                         Box(
@@ -195,9 +201,9 @@ fun SetupWizardScreen(
                                 .clip(CircleShape)
                                 .background(
                                     when {
-                                        active -> MaterialTheme.colorScheme.primary
-                                        done -> MaterialTheme.colorScheme.primary.copy(alpha = 0.55f)
-                                        else -> MaterialTheme.colorScheme.outlineVariant
+                                        active -> scheme.primary
+                                        done -> scheme.primary.copy(alpha = 0.52f)
+                                        else -> scheme.surfaceContainerHighest
                                     }
                                 )
                         )
@@ -210,28 +216,18 @@ fun SetupWizardScreen(
                     },
                     modifier = Modifier.testTag("wizard_skip_all_button")
                 ) {
-                    Text("Skip Setup", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text("Skip Setup", color = scheme.onSurfaceVariant)
                 }
             }
 
-            // Main Animated Step Content
-            AnimatedContent(
-                targetState = step,
-                transitionSpec = {
-                    val forward = targetState >= initialState
-                    val slideIn = slideInHorizontally(spring(stiffness = Spring.StiffnessMediumLow)) {
-                        if (forward) it / 3 else -it / 3
-                    } + fadeIn(tween(240))
-                    val slideOut = slideOutHorizontally(spring(stiffness = Spring.StiffnessMedium)) {
-                        if (forward) -it / 3 else it / 3
-                    } + fadeOut(tween(180))
-                    slideIn togetherWith slideOut
-                },
+            // Smooth Swipeable HorizontalPager (zero scroll state teardown between steps)
+            HorizontalPager(
+                state = pagerState,
+                beyondViewportPageCount = 1,
                 modifier = Modifier
                     .weight(1f)
-                    .fillMaxWidth(),
-                label = "wizard_step_content"
-            ) { currentStep ->
+                    .fillMaxWidth()
+            ) { page ->
                 Column(
                     modifier = Modifier
                         .fillMaxSize()
@@ -239,10 +235,11 @@ fun SetupWizardScreen(
                         .padding(horizontal = 22.dp, vertical = 8.dp),
                     verticalArrangement = Arrangement.spacedBy(16.dp)
                 ) {
-                    when (currentStep) {
+                    when (page) {
                         0 -> WizardWelcomeStep(
                             detectedRefreshHz = detectedRefreshHz,
-                            onRestoreBackup = { backupPicker.launch(arrayOf("*/*")) }
+                            onRestoreBackup = { backupPicker.launch(arrayOf("*/*")) },
+                            onLinkSyncVault = { showSyncLinkDialog = true }
                         )
                         1 -> WizardThemeStep(
                             selectedPreset = prefs.themePreset,
@@ -304,7 +301,7 @@ fun SetupWizardScreen(
                                 onTestStorageProfile(draft) { msg -> testResultMsg = msg }
                             }
                         )
-                        4 -> WizardTheaterComfortStep(
+                        else -> WizardTheaterComfortStep(
                             prefs = prefs,
                             onToggleAutoRotate = onToggleAutoRotate,
                             onToggleHighRefresh = onToggleHighRefresh,
@@ -316,10 +313,10 @@ fun SetupWizardScreen(
                 }
             }
 
-            // Bottom Navigation Bar
+            // Quiet Tonal Bottom Navigation Bar
             Surface(
-                color = MaterialTheme.colorScheme.surface.copy(alpha = 0.92f),
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+                color = scheme.surfaceContainerLow,
+                tonalElevation = 2.dp
             ) {
                 Row(
                     modifier = Modifier
@@ -330,7 +327,7 @@ fun SetupWizardScreen(
                 ) {
                     if (step > 0) {
                         OutlinedButton(
-                            onClick = { step-- },
+                            onClick = { scope.launch { pagerState.animateScrollToPage(step - 1) } },
                             modifier = Modifier.testTag("wizard_back_button")
                         ) {
                             Icon(Icons.AutoMirrored.Rounded.ArrowBack, null, modifier = Modifier.size(18.dp))
@@ -347,7 +344,7 @@ fun SetupWizardScreen(
                             when (step) {
                                 2 -> {
                                     onSaveProfile(username, displayName, bio, avatarUri, avatarPreset)
-                                    step++
+                                    scope.launch { pagerState.animateScrollToPage(3) }
                                 }
                                 3 -> {
                                     if (endpointUrl.isNotBlank() && (bucketName.isNotBlank() || provider == StorageProviderType.CLOUDFLARE_WORKER)) {
@@ -365,16 +362,16 @@ fun SetupWizardScreen(
                                             )
                                         )
                                     }
-                                    step++
+                                    scope.launch { pagerState.animateScrollToPage(4) }
                                 }
                                 totalSteps - 1 -> {
                                     onSaveProfile(username, displayName, bio, avatarUri, avatarPreset)
                                     onComplete()
                                 }
-                                else -> step++
+                                else -> scope.launch { pagerState.animateScrollToPage(step + 1) }
                             }
                         },
-                        colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary),
+                        colors = ButtonDefaults.buttonColors(containerColor = scheme.primary),
                         modifier = Modifier.testTag(if (step == totalSteps - 1) "wizard_launch_button" else "wizard_next_button")
                     ) {
                         if (step == totalSteps - 1) {
@@ -392,37 +389,63 @@ fun SetupWizardScreen(
         }
     }
 
-    if (pendingRestoreUri != null) {
-        AlertDialog(
-            onDismissRequest = { pendingRestoreUri = null },
-            title = { Text("Restore Encrypted Backup") },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text("Enter the passphrase you used when exporting your Kuro backup.")
-                    OutlinedTextField(
-                        value = restorePassphrase,
-                        onValueChange = { restorePassphrase = it },
-                        label = { Text("Backup Passphrase") },
-                        visualTransformation = PasswordVisualTransformation(),
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                }
-            },
-            confirmButton = {
-                Button(
-                    onClick = {
-                        val uri = pendingRestoreUri ?: return@Button
-                        onRestoreBackupUri(uri, restorePassphrase) {
-                            pendingRestoreUri = null
-                            onComplete()
-                        }
+    KuroDialog(
+        visible = pendingRestoreUri != null,
+        onDismissRequest = { pendingRestoreUri = null },
+        title = "Restore Encrypted Backup",
+        subtitle = "Enter the passphrase you used when exporting your Kuro backup.",
+        confirmAction = {
+            Button(
+                onClick = {
+                    val uri = pendingRestoreUri ?: return@Button
+                    onRestoreBackupUri(uri, restorePassphrase) {
+                        pendingRestoreUri = null
+                        onComplete()
                     }
-                ) { Text("Restore") }
-            },
-            dismissButton = {
-                TextButton(onClick = { pendingRestoreUri = null }) { Text("Cancel") }
-            }
+                }
+            ) { Text("Restore") }
+        },
+        dismissAction = {
+            TextButton(onClick = { pendingRestoreUri = null }) { Text("Cancel") }
+        }
+    ) {
+        OutlinedTextField(
+            value = restorePassphrase,
+            onValueChange = { restorePassphrase = it },
+            label = { Text("Backup Passphrase") },
+            visualTransformation = PasswordVisualTransformation(),
+            singleLine = true,
+            shape = RoundedCornerShape(14.dp),
+            modifier = Modifier.fillMaxWidth()
+        )
+    }
+
+    KuroDialog(
+        visible = showSyncLinkDialog,
+        onDismissRequest = { showSyncLinkDialog = false },
+        title = "Link Sync Vault Passphrase",
+        subtitle = "Connect to your existing zero-login E2EE Kuro Firestore Sync Vault.",
+        confirmAction = {
+            Button(
+                enabled = syncPassphraseDraft.trim().length >= 8,
+                onClick = {
+                    onLinkSyncPassphrase(syncPassphraseDraft.trim())
+                    showSyncLinkDialog = false
+                }
+            ) { Text("Link Vault") }
+        },
+        dismissAction = {
+            TextButton(onClick = { showSyncLinkDialog = false }) { Text("Cancel") }
+        }
+    ) {
+        OutlinedTextField(
+            value = syncPassphraseDraft,
+            onValueChange = { syncPassphraseDraft = it },
+            label = { Text("Sync Vault Passphrase") },
+            placeholder = { Text("KURO-XXXX-XXXX-XXXX-XXXX") },
+            singleLine = true,
+            shape = RoundedCornerShape(14.dp),
+            modifier = Modifier.fillMaxWidth()
         )
     }
 }
@@ -430,12 +453,14 @@ fun SetupWizardScreen(
 @Composable
 private fun WizardWelcomeStep(
     detectedRefreshHz: Int,
-    onRestoreBackup: () -> Unit
+    onRestoreBackup: () -> Unit,
+    onLinkSyncVault: () -> Unit
 ) {
+    val scheme = MaterialTheme.colorScheme
     Box(
         modifier = Modifier
             .fillMaxWidth()
-            .height(210.dp)
+            .height(216.dp)
             .clip(RoundedCornerShape(24.dp))
     ) {
         Image(
@@ -450,14 +475,13 @@ private fun WizardWelcomeStep(
                 .background(
                     Brush.verticalGradient(
                         0f to Color.Transparent,
-                        1f to Color.Black.copy(alpha = 0.72f)
+                        1f to Color.Black.copy(alpha = 0.78f)
                     )
                 )
         )
         Surface(
-            shape = RoundedCornerShape(50),
+            shape = CircleShape,
             color = Color(0xCC061411),
-            border = BorderStroke(1.dp, Color(0xFFCCFFEE).copy(alpha = 0.55f)),
             modifier = Modifier
                 .align(Alignment.TopEnd)
                 .padding(12.dp)
@@ -466,58 +490,87 @@ private fun WizardWelcomeStep(
                 modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Icon(Icons.Rounded.Speed, null, tint = Color(0xFFCCFFEE), modifier = Modifier.size(15.dp))
+                Icon(Icons.Rounded.Speed, null, tint = scheme.primary, modifier = Modifier.size(15.dp))
                 Spacer(Modifier.width(5.dp))
-                Text("${detectedRefreshHz}Hz Native", style = MaterialTheme.typography.labelSmall, color = Color(0xFFCCFFEE))
+                Text(
+                    "${detectedRefreshHz}Hz Native",
+                    style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                    color = scheme.primary
+                )
             }
         }
-        Column(
+        Row(
             modifier = Modifier
                 .align(Alignment.BottomStart)
-                .padding(18.dp)
+                .padding(18.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            Text(
-                "KURO v1.0002",
-                style = MaterialTheme.typography.labelMedium,
-                color = Color(0xFFCCFFEE),
-                fontWeight = FontWeight.Bold
+            KuroLottieAccent(
+                visual = KuroLottieVisual.WELCOME_EMBLEM,
+                size = 44.dp,
+                tint = scheme.primary
             )
-            Text(
-                "Zero-Account Cinema & Watch Parties",
-                style = MaterialTheme.typography.headlineSmall,
-                color = Color.White,
-                fontWeight = FontWeight.Bold
-            )
+            Column {
+                Text(
+                    "KURO v1.0004",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = scheme.primary,
+                    fontWeight = FontWeight.Bold
+                )
+                Text(
+                    "Zero-Account Cinema & Sync",
+                    style = MaterialTheme.typography.headlineSmall,
+                    color = Color.White,
+                    fontWeight = FontWeight.Bold
+                )
+            }
         }
     }
 
     Text(
-        "Stream from Cloudflare R2, AWS S3, DigitalOcean Spaces, Backblaze B2, MinIO, or local storage with accurate ASS sign subtitles and buttery 120fps motion.",
+        "Stream from Cloudflare R2, AWS S3, DigitalOcean Spaces, Backblaze B2, MinIO, or local storage with accurate ASS sign subtitles, buttery 120fps springs, and cross-device passphrase sync.",
         style = MaterialTheme.typography.bodyLarge,
-        color = MaterialTheme.colorScheme.onSurfaceVariant
+        color = scheme.onSurfaceVariant
     )
 
-    Surface(
-        shape = RoundedCornerShape(16.dp),
-        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+    KuroSurfaceCard(
         modifier = Modifier
             .fillMaxWidth()
-            .clickable(onClick = onRestoreBackup)
-            .testTag("wizard_restore_backup_button")
+            .testTag("wizard_link_sync_vault_button"),
+        contentPadding = PaddingValues(16.dp),
+        onClick = onLinkSyncVault
     ) {
-        Row(
-            modifier = Modifier.padding(16.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Icon(Icons.Rounded.Restore, null, tint = MaterialTheme.colorScheme.primary)
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Icon(Icons.Rounded.CloudSync, null, tint = scheme.primary)
             Spacer(Modifier.width(12.dp))
             Column(modifier = Modifier.weight(1f)) {
-                Text("Returning to Kuro?", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                Text("Link Cross-Device Sync Vault", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
                 Text(
-                    "Restore your AES-256 encrypted profile, library & cloud keys",
+                    "Paste your KURO passphrase to sync Library, Progress & Bookmarks",
                     style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                    color = scheme.onSurfaceVariant
+                )
+            }
+        }
+    }
+
+    KuroSurfaceCard(
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("wizard_restore_backup_button"),
+        contentPadding = PaddingValues(16.dp),
+        onClick = onRestoreBackup
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Icon(Icons.Rounded.Restore, null, tint = scheme.primary)
+            Spacer(Modifier.width(12.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Text("Restore .kurobackup File", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                Text(
+                    "Decrypt a local AES-256 backup including S3 / R2 storage keys",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = scheme.onSurfaceVariant
                 )
             }
         }
@@ -529,11 +582,12 @@ private fun WizardThemeStep(
     selectedPreset: KuroThemePreset,
     onSelectTheme: (KuroThemePreset) -> Unit
 ) {
+    val scheme = MaterialTheme.colorScheme
     Text("Choose Your Display Mood", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
     Text(
         "Pick Mint Obsidian for OLED displays or Mint Slate for crisp, glare-free IPS/LCD panels. Watch the UI morph instantly.",
         style = MaterialTheme.typography.bodyMedium,
-        color = MaterialTheme.colorScheme.onSurfaceVariant
+        color = scheme.onSurfaceVariant
     )
 
     val featured = listOf(
@@ -545,8 +599,7 @@ private fun WizardThemeStep(
         val selected = selectedPreset == preset
         Surface(
             shape = RoundedCornerShape(18.dp),
-            color = if (selected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
-            border = BorderStroke(if (selected) 2.dp else 1.dp, if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant),
+            color = if (selected) scheme.primaryContainer else scheme.surfaceContainerLow,
             modifier = Modifier
                 .fillMaxWidth()
                 .clickable { onSelectTheme(preset) }
@@ -556,16 +609,21 @@ private fun WizardThemeStep(
                 Icon(
                     icon,
                     null,
-                    tint = if (selected) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.primary,
+                    tint = if (selected) scheme.onPrimaryContainer else scheme.primary,
                     modifier = Modifier.size(28.dp)
                 )
                 Spacer(Modifier.width(14.dp))
                 Column(modifier = Modifier.weight(1f)) {
-                    Text(preset.label, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-                    Text(desc, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text(
+                        preset.label,
+                        style = MaterialTheme.typography.titleMedium,
+                        color = if (selected) scheme.onPrimaryContainer else scheme.onSurface,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Text(desc, style = MaterialTheme.typography.bodySmall, color = scheme.onSurfaceVariant)
                 }
                 if (selected) {
-                    Icon(Icons.Rounded.CheckCircle, null, tint = MaterialTheme.colorScheme.primary)
+                    Icon(Icons.Rounded.CheckCircle, null, tint = scheme.primary)
                 }
             }
         }
@@ -631,20 +689,27 @@ private fun WizardProfileStep(
         },
         isError = username.isNotBlank() && !validUser,
         singleLine = true,
-        modifier = Modifier.fillMaxWidth().testTag("wizard_username_input")
+        shape = RoundedCornerShape(14.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("wizard_username_input")
     )
     OutlinedTextField(
         value = displayName,
         onValueChange = onDisplayNameChange,
         label = { Text("Display Name") },
         singleLine = true,
-        modifier = Modifier.fillMaxWidth().testTag("wizard_displayname_input")
+        shape = RoundedCornerShape(14.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("wizard_displayname_input")
     )
     OutlinedTextField(
         value = bio,
         onValueChange = onBioChange,
         label = { Text("Bio / Status") },
         maxLines = 2,
+        shape = RoundedCornerShape(14.dp),
         modifier = Modifier.fillMaxWidth()
     )
 }
@@ -676,7 +741,9 @@ private fun WizardCloudStorageStep(
     )
 
     Row(
-        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+        modifier = Modifier
+            .fillMaxWidth()
+            .horizontalScroll(rememberScrollState()),
         horizontalArrangement = Arrangement.spacedBy(8.dp)
     ) {
         StorageProviderType.entries.forEach { p ->
@@ -688,20 +755,22 @@ private fun WizardCloudStorageStep(
         }
     }
 
-    OutlinedTextField(value = storageName, onValueChange = onStorageNameChange, label = { Text("Profile Name") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-    OutlinedTextField(value = endpointUrl, onValueChange = onEndpointChange, label = { Text("Endpoint URL") }, placeholder = { Text(provider.endpointPlaceholder) }, singleLine = true, modifier = Modifier.fillMaxWidth())
+    OutlinedTextField(value = storageName, onValueChange = onStorageNameChange, label = { Text("Profile Name") }, singleLine = true, shape = RoundedCornerShape(14.dp), modifier = Modifier.fillMaxWidth())
+    OutlinedTextField(value = endpointUrl, onValueChange = onEndpointChange, label = { Text("Endpoint URL") }, placeholder = { Text(provider.endpointPlaceholder) }, singleLine = true, shape = RoundedCornerShape(14.dp), modifier = Modifier.fillMaxWidth())
     if (provider.supportsS3Api) {
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            OutlinedTextField(value = bucketName, onValueChange = onBucketChange, label = { Text("Bucket") }, singleLine = true, modifier = Modifier.weight(1.4f))
-            OutlinedTextField(value = region, onValueChange = onRegionChange, label = { Text("Region") }, singleLine = true, modifier = Modifier.weight(1f))
+            OutlinedTextField(value = bucketName, onValueChange = onBucketChange, label = { Text("Bucket") }, singleLine = true, shape = RoundedCornerShape(14.dp), modifier = Modifier.weight(1.4f))
+            OutlinedTextField(value = region, onValueChange = onRegionChange, label = { Text("Region") }, singleLine = true, shape = RoundedCornerShape(14.dp), modifier = Modifier.weight(1f))
         }
-        OutlinedTextField(value = accessKey, onValueChange = onAccessKeyChange, label = { Text("Access Key ID") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-        OutlinedTextField(value = secretKey, onValueChange = onSecretKeyChange, label = { Text("Secret Access Key") }, visualTransformation = PasswordVisualTransformation(), singleLine = true, modifier = Modifier.fillMaxWidth())
+        OutlinedTextField(value = accessKey, onValueChange = onAccessKeyChange, label = { Text("Access Key ID") }, singleLine = true, shape = RoundedCornerShape(14.dp), modifier = Modifier.fillMaxWidth())
+        OutlinedTextField(value = secretKey, onValueChange = onSecretKeyChange, label = { Text("Secret Access Key") }, visualTransformation = PasswordVisualTransformation(), singleLine = true, shape = RoundedCornerShape(14.dp), modifier = Modifier.fillMaxWidth())
     }
 
     OutlinedButton(
         onClick = onTestConnection,
-        modifier = Modifier.fillMaxWidth().testTag("wizard_test_storage_button")
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("wizard_test_storage_button")
     ) {
         Icon(Icons.Rounded.CloudDone, null, modifier = Modifier.size(18.dp))
         Spacer(Modifier.width(8.dp))
@@ -746,17 +815,20 @@ private fun WizardToggleRow(
     checked: Boolean,
     onCheckedChange: (Boolean) -> Unit
 ) {
-    Surface(
-        shape = RoundedCornerShape(14.dp),
-        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
-        modifier = Modifier.fillMaxWidth()
+    KuroSurfaceCard(
+        modifier = Modifier.fillMaxWidth(),
+        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp)
     ) {
         Row(
-            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+            modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
-            Column(modifier = Modifier.weight(1f).padding(end = 10.dp)) {
+            Column(
+                modifier = Modifier
+                    .weight(1f)
+                    .padding(end = 10.dp)
+            ) {
                 Text(title, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
                 Text(subtitle, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }

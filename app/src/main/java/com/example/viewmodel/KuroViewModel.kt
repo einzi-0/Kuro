@@ -10,6 +10,7 @@ import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import com.example.data.backup.KuroBackupManager
 import com.example.data.crypto.KuroCrypto
+import com.example.data.crypto.SyncVaultCrypto
 import com.example.data.library.LibrarySeriesOrganizer
 import com.example.data.local.CachedMediaEntity
 import com.example.data.local.KuroDatabase
@@ -73,7 +74,9 @@ import com.example.data.network.ReleaseFilenameParser
 import com.example.data.r2.R2MultipartUploadManager
 import com.example.data.r2.R2PlaybackUrlResolver
 import com.example.data.repository.KuroFirestoreRepository
+import com.example.data.repository.PassphraseSyncRepository
 import com.example.data.repository.StorageProfileRepository
+import com.example.data.repository.SyncVaultSnapshot
 import com.example.data.repository.VaultRepository
 import com.example.data.s3.CloudAutoIndexer
 import com.example.data.s3.S3ConnectionTestResult
@@ -102,12 +105,14 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import androidx.compose.runtime.Immutable
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
@@ -152,6 +157,7 @@ class KuroViewModel(
 
     val vaultRepository = VaultRepository(appContext, database.vaultDao())
     val storageProfileRepo = StorageProfileRepository(database.storageProfileDao())
+    val passphraseSyncRepo = PassphraseSyncRepository(appContext, currentUserId)
     val universalS3Client = UniversalS3Client()
     val r2WorkerApi = R2WorkerApi(guestIdProvider = { currentUserId })
     val r2UploadManager = R2MultipartUploadManager(
@@ -191,6 +197,43 @@ class KuroViewModel(
 
     val playerState: StateFlow<PlayerUiSnapshot> = playerController.state
     val audioEnergyFlow: StateFlow<Float> = playerController.audioEnergyFlow
+
+    /**
+     * Recomposition-isolated root shell config: only emits when theme/wizard/display flags change.
+     */
+    val shellConfig: StateFlow<KuroShellConfig> = prefs
+        .map { p ->
+            KuroShellConfig(
+                themePreset = p.themePreset,
+                lowEndMode = p.lowEndMode,
+                audioReactiveGlow = p.audioReactiveGlow,
+                highRefreshRateEnabled = p.highRefreshRateEnabled,
+                autoRotateVideo = p.autoRotateVideo,
+                setupWizardCompleted = p.setupWizardCompleted
+            )
+        }
+        .distinctUntilChanged()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), KuroShellConfig())
+
+    /**
+     * Recomposition-isolated mini-player summary: excludes fast-ticking positionMs/bufferedPercent
+     * so 200ms playback ticks produce ZERO recompositions at the root app shell.
+     */
+    val miniPlayerSummary: StateFlow<MiniPlayerSummary> = playerState
+        .map { snap ->
+            MiniPlayerSummary(
+                mediaId = snap.mediaId,
+                title = snap.title,
+                sourceUrl = snap.sourceUrl,
+                isPlaying = snap.isPlaying,
+                isOfflineVault = snap.isOfflineVault,
+                videoWidth = snap.videoWidth,
+                videoHeight = snap.videoHeight
+            )
+        }
+        .distinctUntilChanged()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), MiniPlayerSummary())
+
     val lanServerStatus: StateFlow<LanServerStatus> = lanHttpServer.status
     val discoveredLanRooms: StateFlow<List<DiscoveredLanRoom>> = lanNsdManager.discoveredRooms
     val isLanScanning: StateFlow<Boolean> = lanNsdManager.isScanning
@@ -216,6 +259,13 @@ class KuroViewModel(
 
     private val _toastMessage = MutableStateFlow<String?>(null)
     val toastMessage: StateFlow<String?> = _toastMessage.asStateFlow()
+
+    private val _syncVaultState = MutableStateFlow(SyncVaultUiState())
+    val syncVaultState: StateFlow<SyncVaultUiState> = _syncVaultState.asStateFlow()
+
+    private var activeSyncKeys: SyncVaultCrypto.SyncVaultKeys? = null
+    private var syncVaultObserverJob: Job? = null
+    private var syncVaultInitializedFromPrefs = false
 
     private val _workerHealthStatus = MutableStateFlow<String?>(null)
     val workerHealthStatus: StateFlow<String?> = _workerHealthStatus.asStateFlow()
@@ -419,6 +469,14 @@ class KuroViewModel(
                 playerController.setAudioDelayMs(p.audioDelayMs)
                 playerController.setAudioDspConfig(p.audioDsp)
                 _aspectMode.value = p.defaultAspectMode
+                if (!syncVaultInitializedFromPrefs && p.syncVaultEnabled && p.syncVaultPassphrase.isNotBlank()) {
+                    syncVaultInitializedFromPrefs = true
+                    activateSyncVaultInternal(
+                        rawPassphrase = p.syncVaultPassphrase,
+                        pushLocalFirst = false,
+                        silent = true
+                    )
+                }
             }
         }
 
@@ -464,13 +522,27 @@ class KuroViewModel(
                     val completedNow = snap.durationMs > 0L && (snap.positionMs.toFloat() / snap.durationMs.toFloat()) >= 0.90f
                     if (abs(snap.positionMs - lastProgressSavedMs) >= 4_000L) {
                         lastProgressSavedMs = snap.positionMs
+                        val now = System.currentTimeMillis()
                         database.offlineMirrorDao().updateProgress(
                             id = snap.mediaId,
                             positionMs = snap.positionMs,
                             durationMs = snap.durationMs,
                             watched = completedNow,
-                            updatedAtMs = System.currentTimeMillis()
+                            updatedAtMs = now
                         )
+                        activeSyncKeys?.let { keys ->
+                            passphraseSyncRepo.pushProgress(
+                                keys = keys,
+                                record = SyncVaultCrypto.SyncProgressRecord(
+                                    mediaId = snap.mediaId,
+                                    title = snap.title,
+                                    positionMs = snap.positionMs,
+                                    durationMs = snap.durationMs,
+                                    completed = completedNow,
+                                    updatedAtMs = now
+                                )
+                            )
+                        }
                     }
                     if (tickCount % 2 == 0) {
                         preferences.recordWatchAnalytics(
@@ -496,13 +568,27 @@ class KuroViewModel(
         if (snap.mediaId.isNotBlank()) {
             viewModelScope.launch(Dispatchers.IO) {
                 val dayKey = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date())
+                val now = System.currentTimeMillis()
                 database.offlineMirrorDao().updateProgress(
                     id = snap.mediaId,
                     positionMs = snap.durationMs,
                     durationMs = snap.durationMs,
                     watched = true,
-                    updatedAtMs = System.currentTimeMillis()
+                    updatedAtMs = now
                 )
+                activeSyncKeys?.let { keys ->
+                    passphraseSyncRepo.pushProgress(
+                        keys = keys,
+                        record = SyncVaultCrypto.SyncProgressRecord(
+                            mediaId = snap.mediaId,
+                            title = snap.title,
+                            positionMs = snap.durationMs,
+                            durationMs = snap.durationMs,
+                            completed = true,
+                            updatedAtMs = now
+                        )
+                    )
+                }
                 preferences.recordWatchAnalytics(0L, completedEpisode = true, dayKey = dayKey)
             }
         }
@@ -553,6 +639,279 @@ class KuroViewModel(
     fun reopenSetupWizard() {
         viewModelScope.launch {
             preferences.setSetupWizardCompleted(false)
+        }
+    }
+
+    // ─── SHARED CROSS-DEVICE PASSPHRASE SYNC VAULT (ZERO-LOGIN E2EE FIRESTORE) ───
+
+    fun generateAndEnableSyncVault() {
+        val generated = SyncVaultCrypto.generateSyncPassphrase()
+        activateSyncVaultInternal(
+            rawPassphrase = generated,
+            pushLocalFirst = true,
+            silent = false
+        )
+    }
+
+    fun linkSyncVaultPassphrase(passphrase: String) {
+        val clean = SyncVaultCrypto.normalizePassphrase(passphrase)
+        if (clean.length < 8) {
+            showToast("Sync passphrase must be at least 8 characters")
+            return
+        }
+        activateSyncVaultInternal(
+            rawPassphrase = clean,
+            pushLocalFirst = true,
+            silent = false
+        )
+    }
+
+    fun syncVaultNow() {
+        val keys = activeSyncKeys
+        if (keys == null) {
+            showToast("Enable or link a Cross-Device Sync Vault first")
+            return
+        }
+        viewModelScope.launch(Dispatchers.IO) {
+            _syncVaultState.value = _syncVaultState.value.copy(isSyncing = true, statusSummary = "Syncing encrypted vault…")
+            val pullRes = passphraseSyncRepo.pullFullSnapshot(keys)
+            pullRes.onSuccess { snapshot ->
+                mergeRemoteVaultSnapshot(snapshot)
+            }
+            val pushLib = passphraseSyncRepo.pushLibraryItems(keys, libraryItems.value)
+            bookmarks.value.forEach { bm ->
+                passphraseSyncRepo.pushBookmark(keys, bm, deleted = false, updatedAtMs = bm.createdAtMs)
+            }
+            val now = System.currentTimeMillis()
+            preferences.updateSyncVaultLastSynced(now)
+            val summary = if (pullRes.isSuccess && pushLib.isSuccess) {
+                "Synced ${libraryItems.value.size} items • ${bookmarks.value.size} bookmarks"
+            } else {
+                "Offline cache active • will retry automatically"
+            }
+            _syncVaultState.value = _syncVaultState.value.copy(
+                isSyncing = false,
+                lastSyncedAtMs = now,
+                statusSummary = summary
+            )
+            withContext(Dispatchers.Main) {
+                showToast(summary)
+            }
+        }
+    }
+
+    fun unlinkSyncVault() {
+        syncVaultObserverJob?.cancel()
+        syncVaultObserverJob = null
+        activeSyncKeys = null
+        _syncVaultState.value = SyncVaultUiState()
+        viewModelScope.launch {
+            preferences.saveSyncVaultConfig(enabled = false, passphrase = "", lastSyncedAtMs = 0L)
+            showToast("Unlinked Cross-Device Sync Vault (local data kept)")
+        }
+    }
+
+    private fun activateSyncVaultInternal(rawPassphrase: String, pushLocalFirst: Boolean, silent: Boolean) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val keys = runCatching { SyncVaultCrypto.deriveVaultKeys(rawPassphrase) }.getOrElse { err ->
+                withContext(Dispatchers.Main) {
+                    if (!silent) showToast(err.localizedMessage ?: "Invalid sync passphrase")
+                }
+                return@launch
+            }
+            _syncVaultState.value = SyncVaultUiState(
+                enabled = true,
+                passphrase = keys.normalizedPassphrase,
+                isSyncing = true,
+                statusSummary = "Verifying E2EE vault…"
+            )
+            val manifestRes = passphraseSyncRepo.ensureVaultManifest(keys)
+            if (manifestRes.isFailure) {
+                val msg = manifestRes.exceptionOrNull()?.localizedMessage ?: "Sync vault unreachable"
+                _syncVaultState.value = SyncVaultUiState(
+                    enabled = true,
+                    passphrase = keys.normalizedPassphrase,
+                    isSyncing = false,
+                    statusSummary = "Offline: $msg"
+                )
+                activeSyncKeys = keys
+                preferences.saveSyncVaultConfig(enabled = true, passphrase = keys.normalizedPassphrase)
+                if (!silent) withContext(Dispatchers.Main) { showToast("Saved locally • will sync when online") }
+                return@launch
+            }
+
+            activeSyncKeys = keys
+            preferences.saveSyncVaultConfig(enabled = true, passphrase = keys.normalizedPassphrase)
+
+            // 1. Pull and merge remote state first
+            val pulled = passphraseSyncRepo.pullFullSnapshot(keys).getOrNull()
+            if (pulled != null) {
+                mergeRemoteVaultSnapshot(pulled)
+            }
+
+            // 2. Push local sanitized items & bookmarks
+            if (pushLocalFirst) {
+                passphraseSyncRepo.pushLibraryItems(keys, libraryItems.value)
+                bookmarks.value.forEach { bm ->
+                    passphraseSyncRepo.pushBookmark(keys, bm, deleted = false, updatedAtMs = bm.createdAtMs)
+                }
+            }
+
+            val now = System.currentTimeMillis()
+            preferences.updateSyncVaultLastSynced(now)
+            val isNew = manifestRes.getOrDefault(false)
+            val summary = if (isNew) {
+                "Vault created • ${libraryItems.value.size} items encrypted"
+            } else {
+                "Linked • ${pulled?.library?.size ?: 0} remote items merged"
+            }
+            _syncVaultState.value = SyncVaultUiState(
+                enabled = true,
+                passphrase = keys.normalizedPassphrase,
+                isSyncing = false,
+                statusSummary = summary,
+                lastSyncedAtMs = now
+            )
+
+            // 3. Observe live updates from future Windows/Linux/Web/Android Kuro clients
+            syncVaultObserverJob?.cancel()
+            syncVaultObserverJob = viewModelScope.launch(Dispatchers.IO) {
+                passphraseSyncRepo.observeVaultSnapshot(keys)
+                    .catch { }
+                    .collect { remoteSnap ->
+                        mergeRemoteVaultSnapshot(remoteSnap)
+                    }
+            }
+
+            if (!silent) {
+                withContext(Dispatchers.Main) {
+                    showToast(summary)
+                }
+            }
+        }
+    }
+
+    private suspend fun mergeRemoteVaultSnapshot(snapshot: SyncVaultSnapshot) {
+        val dao = database.offlineMirrorDao()
+        val bmDao = database.bookmarkDao()
+
+        // 1. Merge Library items via LWW while preserving local SAF URIs
+        for (remote in snapshot.library) {
+            val localEntity = dao.getLibraryItemById(remote.id)
+            val localRecord = localEntity?.let {
+                SyncVaultCrypto.SyncLibraryRecord(
+                    id = it.id,
+                    title = it.title,
+                    rawFilename = it.rawFilename,
+                    sourceUrl = it.sourceUrl,
+                    sourceType = it.sourceType,
+                    releaseGroup = it.releaseGroup,
+                    resolution = it.resolution,
+                    episodeNumber = it.episodeNumber,
+                    anilistId = it.anilistId,
+                    coverUrl = it.coverUrl,
+                    bannerUrl = it.bannerUrl,
+                    synopsis = it.synopsis,
+                    genres = it.genresCsv.split("|").filter { g -> g.isNotBlank() },
+                    mediaKind = it.mediaKind,
+                    category = it.category,
+                    watched = it.watched,
+                    lastPositionMs = it.lastPositionMs,
+                    durationMs = it.durationMs,
+                    updatedAtMs = it.updatedAtMs,
+                    deleted = false
+                )
+            }
+            val merged = SyncVaultCrypto.mergeLibraryLww(localRecord, remote)
+            if (merged.deleted) {
+                if (localEntity != null && remote.updatedAtMs >= localEntity.updatedAtMs) {
+                    dao.deleteLibraryItem(merged.id)
+                }
+            } else if (localEntity == null || merged.updatedAtMs > localEntity.updatedAtMs || merged.lastPositionMs != localEntity.lastPositionMs) {
+                dao.upsertLibraryItem(
+                    LocalLibraryEntity(
+                        id = merged.id,
+                        userId = currentUserId,
+                        title = merged.title,
+                        rawFilename = merged.rawFilename,
+                        sourceUrl = merged.sourceUrl,
+                        sourceType = merged.sourceType,
+                        releaseGroup = merged.releaseGroup,
+                        resolution = merged.resolution,
+                        episodeNumber = merged.episodeNumber,
+                        anilistId = merged.anilistId,
+                        coverUrl = merged.coverUrl,
+                        bannerUrl = merged.bannerUrl,
+                        synopsis = merged.synopsis,
+                        genresCsv = merged.genres.joinToString("|"),
+                        mediaKind = merged.mediaKind,
+                        lastPositionMs = merged.lastPositionMs,
+                        durationMs = merged.durationMs,
+                        pendingSync = false,
+                        updatedAtMs = merged.updatedAtMs,
+                        category = merged.category.ifBlank { "Watching" },
+                        watched = merged.watched,
+                        storageProfileId = localEntity?.storageProfileId.orEmpty(),
+                        storageObjectKey = localEntity?.storageObjectKey.orEmpty()
+                    )
+                )
+            }
+        }
+
+        // 2. Merge Watch Progress records via LWW
+        for (remotePrg in snapshot.progress) {
+            if (remotePrg.deleted) continue
+            val localEntity = dao.getLibraryItemById(remotePrg.mediaId) ?: continue
+            val localPrg = SyncVaultCrypto.SyncProgressRecord(
+                mediaId = localEntity.id,
+                title = localEntity.title,
+                positionMs = localEntity.lastPositionMs,
+                durationMs = localEntity.durationMs,
+                completed = localEntity.watched,
+                updatedAtMs = localEntity.updatedAtMs
+            )
+            val merged = SyncVaultCrypto.mergeProgressLww(localPrg, remotePrg)
+            if (merged.updatedAtMs > localEntity.updatedAtMs || merged.positionMs != localEntity.lastPositionMs || merged.completed != localEntity.watched) {
+                dao.updateProgress(
+                    id = localEntity.id,
+                    positionMs = merged.positionMs,
+                    durationMs = maxOf(localEntity.durationMs, merged.durationMs),
+                    watched = merged.completed,
+                    updatedAtMs = merged.updatedAtMs
+                )
+            }
+        }
+
+        // 3. Merge Bookmarks via LWW + tombstones
+        val localBookmarks = bmDao.observeAll().first().associateBy { it.id }
+        for (remoteBm in snapshot.bookmarks) {
+            val local = localBookmarks[remoteBm.id]?.let {
+                SyncVaultCrypto.SyncBookmarkRecord(
+                    id = it.id,
+                    mediaId = it.mediaId,
+                    mediaTitle = it.mediaTitle,
+                    positionMs = it.positionMs,
+                    note = it.note,
+                    createdAtMs = it.createdAtMs,
+                    updatedAtMs = it.createdAtMs,
+                    deleted = false
+                )
+            }
+            val merged = SyncVaultCrypto.mergeBookmarkLww(local, remoteBm)
+            if (merged.deleted) {
+                if (local != null) bmDao.deleteById(merged.id)
+            } else if (local == null || merged.updatedAtMs > local.updatedAtMs) {
+                bmDao.upsert(
+                    MediaBookmarkEntity(
+                        id = merged.id,
+                        mediaId = merged.mediaId,
+                        mediaTitle = merged.mediaTitle,
+                        positionMs = merged.positionMs,
+                        note = merged.note,
+                        createdAtMs = merged.createdAtMs.takeIf { it > 0L } ?: merged.updatedAtMs
+                    )
+                )
+            }
         }
     }
 
@@ -737,17 +1096,35 @@ class KuroViewModel(
     fun deleteLibraryItem(itemId: String) {
         viewModelScope.launch(Dispatchers.IO) {
             database.offlineMirrorDao().deleteLibraryItem(itemId)
+            activeSyncKeys?.let { keys ->
+                passphraseSyncRepo.pushLibraryTombstone(keys, itemId)
+            }
         }
         showToast("Removed from library")
     }
 
     fun toggleEpisodeWatched(item: LibraryItem) {
         viewModelScope.launch(Dispatchers.IO) {
+            val now = System.currentTimeMillis()
+            val newWatched = !item.isCompleted
             database.offlineMirrorDao().setWatched(
                 id = item.id,
-                watched = !item.isCompleted,
-                updatedAtMs = System.currentTimeMillis()
+                watched = newWatched,
+                updatedAtMs = now
             )
+            activeSyncKeys?.let { keys ->
+                passphraseSyncRepo.pushProgress(
+                    keys = keys,
+                    record = SyncVaultCrypto.SyncProgressRecord(
+                        mediaId = item.id,
+                        title = item.title,
+                        positionMs = if (newWatched && item.durationMs > 0L) item.durationMs else item.lastPositionMs,
+                        durationMs = item.durationMs,
+                        completed = newWatched,
+                        updatedAtMs = now
+                    )
+                )
+            }
         }
     }
 
@@ -841,23 +1218,40 @@ class KuroViewModel(
         val snap = playerState.value
         if (snap.mediaId.isBlank() && snap.title.isBlank()) return
         viewModelScope.launch(Dispatchers.IO) {
+            val now = System.currentTimeMillis()
+            val bm = MediaBookmark(
+                id = "bm_${UUID.randomUUID().toString().replace("-", "").take(12)}",
+                mediaId = snap.mediaId.ifBlank { snap.title },
+                mediaTitle = snap.title.ifBlank { "Media" },
+                positionMs = snap.positionMs,
+                note = note.trim().take(120),
+                createdAtMs = now
+            )
             database.bookmarkDao().upsert(
                 MediaBookmarkEntity(
-                    id = "bm_${UUID.randomUUID().toString().replace("-", "").take(12)}",
-                    mediaId = snap.mediaId.ifBlank { snap.title },
-                    mediaTitle = snap.title.ifBlank { "Media" },
-                    positionMs = snap.positionMs,
-                    note = note.trim().take(120),
-                    createdAtMs = System.currentTimeMillis()
+                    id = bm.id,
+                    mediaId = bm.mediaId,
+                    mediaTitle = bm.mediaTitle,
+                    positionMs = bm.positionMs,
+                    note = bm.note,
+                    createdAtMs = bm.createdAtMs
                 )
             )
+            activeSyncKeys?.let { keys ->
+                passphraseSyncRepo.pushBookmark(keys, bm, deleted = false, updatedAtMs = now)
+            }
         }
         showToast("Bookmark saved")
     }
 
     fun deleteBookmark(id: String) {
         viewModelScope.launch(Dispatchers.IO) {
+            val existing = bookmarks.value.firstOrNull { it.id == id }
             database.bookmarkDao().deleteById(id)
+            activeSyncKeys?.let { keys ->
+                val tombstone = existing ?: MediaBookmark(id = id, mediaId = "", mediaTitle = "", positionMs = 0L, note = "", createdAtMs = 0L)
+                passphraseSyncRepo.pushBookmark(keys, tombstone, deleted = true, updatedAtMs = System.currentTimeMillis())
+            }
         }
     }
 
@@ -2165,6 +2559,7 @@ class KuroViewModel(
     override fun onCleared() {
         super.onCleared()
         detachRoomObservers()
+        syncVaultObserverJob?.cancel()
         localDanmakuObserverJob?.cancel()
         chapterExtractionJob?.cancel()
         voiceBeaconJob?.cancel()
@@ -2275,3 +2670,34 @@ private fun CloudPlaylist.toEntity(ownerId: String) = LocalPlaylistEntity(
     pendingSync = false,
     updatedAtMs = System.currentTimeMillis()
 )
+
+@Immutable
+data class KuroShellConfig(
+    val themePreset: KuroThemePreset = KuroThemePreset.MINT_OBSIDIAN,
+    val lowEndMode: Boolean = false,
+    val audioReactiveGlow: Boolean = true,
+    val highRefreshRateEnabled: Boolean = true,
+    val autoRotateVideo: Boolean = true,
+    val setupWizardCompleted: Boolean = false
+)
+
+@Immutable
+data class MiniPlayerSummary(
+    val mediaId: String = "",
+    val title: String = "",
+    val sourceUrl: String = "",
+    val isPlaying: Boolean = false,
+    val isOfflineVault: Boolean = false,
+    val videoWidth: Int = 0,
+    val videoHeight: Int = 0
+)
+
+@Immutable
+data class SyncVaultUiState(
+    val enabled: Boolean = false,
+    val passphrase: String = "",
+    val isSyncing: Boolean = false,
+    val statusSummary: String = "",
+    val lastSyncedAtMs: Long = 0L
+)
+

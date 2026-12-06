@@ -24,10 +24,6 @@ import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.core.FastOutSlowInEasing
-import androidx.compose.animation.core.Spring
-import androidx.compose.animation.core.spring
-import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
@@ -39,28 +35,35 @@ import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.QueueMusic
 import androidx.compose.material.icons.rounded.Groups
 import androidx.compose.material.icons.rounded.Movie
 import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.Tune
-import androidx.compose.material3.SnackbarHost
-import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.windowsizeclass.ExperimentalMaterial3WindowSizeClassApi
+import androidx.compose.material3.windowsizeclass.WindowWidthSizeClass
+import androidx.compose.material3.windowsizeclass.calculateWindowSizeClass
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.core.view.WindowCompat
@@ -76,6 +79,8 @@ import com.example.ui.components.CastDeviceModalSheet
 import com.example.ui.components.DismissibleMiniPlayerPill
 import com.example.ui.components.FloatingGlassNavBar
 import com.example.ui.components.FloatingNavItem
+import com.example.ui.components.KuroFloatingToastPill
+import com.example.ui.components.KuroNavigationRail
 import com.example.ui.screens.LibraryScreen
 import com.example.ui.screens.PlayerScreen
 import com.example.ui.screens.ProfileScreen
@@ -84,8 +89,11 @@ import com.example.ui.screens.SettingsScreen
 import com.example.ui.screens.SetupWizardScreen
 import com.example.ui.screens.VaultPlaylistsScreen
 import com.example.ui.screens.WatchPartyScreen
+import com.example.ui.theme.KuroMotion
 import com.example.ui.theme.KuroTheme
+import com.example.ui.theme.LocalBottomChromePadding
 import com.example.viewmodel.KuroViewModel
+import kotlinx.coroutines.delay
 
 private const val ROUTE_LIBRARY = "library"
 private const val ROUTE_PARTY = "party"
@@ -124,6 +132,7 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    @OptIn(ExperimentalMaterial3WindowSizeClassApi::class)
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
@@ -135,7 +144,9 @@ class MainActivity : ComponentActivity() {
 
         setContent {
             val isInPip by pipModeState
+            val windowSizeClass = calculateWindowSizeClass(this)
             KuroRootApp(
+                widthSizeClass = windowSizeClass.widthSizeClass,
                 isInPipMode = isInPip,
                 onApplyHighRefreshRate = { enabled -> applyHighRefreshRate(enabled) },
                 onPlayerModeChanged = { inPlayer, autoRotate ->
@@ -297,6 +308,7 @@ class MainActivity : ComponentActivity() {
 
 @Composable
 fun KuroRootApp(
+    widthSizeClass: WindowWidthSizeClass,
     isInPipMode: Boolean,
     onApplyHighRefreshRate: (Boolean) -> Unit,
     onPlayerModeChanged: (inPlayer: Boolean, autoRotate: Boolean) -> Unit,
@@ -320,23 +332,9 @@ fun KuroRootApp(
         factory = KuroViewModel.factory(context, resolvedId)
     )
 
-    val prefs by viewModel.prefs.collectAsStateWithLifecycle()
-    val playerSnap by viewModel.playerState.collectAsStateWithLifecycle()
-    val toastMessage by viewModel.toastMessage.collectAsStateWithLifecycle()
-    val libraryItems by viewModel.libraryItems.collectAsStateWithLifecycle()
-    val activeRoom by viewModel.activeRoom.collectAsStateWithLifecycle()
-    val chatMessages by viewModel.chatMessages.collectAsStateWithLifecycle()
-    val floatingReactions by viewModel.floatingReactions.collectAsStateWithLifecycle()
-    val bookmarks by viewModel.bookmarks.collectAsStateWithLifecycle()
-    val externalSub by viewModel.loadedSubtitle.collectAsStateWithLifecycle()
-    val secondarySub by viewModel.secondarySubtitle.collectAsStateWithLifecycle()
-    val aspectMode by viewModel.aspectMode.collectAsStateWithLifecycle()
-    val colorGrade by viewModel.colorGrade.collectAsStateWithLifecycle()
-    val chapters by viewModel.chapters.collectAsStateWithLifecycle()
-    val lrcLines by viewModel.lrcLines.collectAsStateWithLifecycle()
-    val ntpMetrics by viewModel.ntpMetrics.collectAsStateWithLifecycle()
-    val roomQueue by viewModel.roomQueue.collectAsStateWithLifecycle()
-    val danmakuComments by viewModel.danmakuComments.collectAsStateWithLifecycle()
+    // Recomposition-isolated root collectors: ZERO 200ms positionMs ticks touch KuroRootApp!
+    val shellConfig by viewModel.shellConfig.collectAsStateWithLifecycle()
+    val miniSummary by viewModel.miniPlayerSummary.collectAsStateWithLifecycle()
 
     var selectedTab by remember { mutableStateOf(ROUTE_LIBRARY) }
     var selectedSeriesKey by remember { mutableStateOf<String?>(null) }
@@ -344,14 +342,12 @@ fun KuroRootApp(
     var showCastSheet by remember { mutableStateOf(false) }
     var askedNotificationPermission by remember { mutableStateOf(false) }
 
-    val snackbarHostState = remember { SnackbarHostState() }
-
     val notificationPermLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission()
     ) { /* MediaSession playback continues smoothly regardless of notification grant */ }
 
-    LaunchedEffect(playerSnap.isPlaying) {
-        if (playerSnap.isPlaying && !askedNotificationPermission && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+    LaunchedEffect(miniSummary.isPlaying) {
+        if (miniSummary.isPlaying && !askedNotificationPermission && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             val granted = ContextCompat.checkSelfPermission(
                 context,
                 Manifest.permission.POST_NOTIFICATIONS
@@ -363,8 +359,8 @@ fun KuroRootApp(
         }
     }
 
-    LaunchedEffect(playerSnap.isPlaying, playerSnap.videoWidth, playerSnap.videoHeight) {
-        onUpdatePipState(playerSnap.isPlaying, playerSnap.videoWidth, playerSnap.videoHeight)
+    LaunchedEffect(miniSummary.isPlaying, miniSummary.videoWidth, miniSummary.videoHeight) {
+        onUpdatePipState(miniSummary.isPlaying, miniSummary.videoWidth, miniSummary.videoHeight)
     }
 
     DisposableEffect(viewModel) {
@@ -387,19 +383,12 @@ fun KuroRootApp(
         onDispose { onRegisterPipHandler(null) }
     }
 
-    LaunchedEffect(prefs.highRefreshRateEnabled) {
-        onApplyHighRefreshRate(prefs.highRefreshRateEnabled)
+    LaunchedEffect(shellConfig.highRefreshRateEnabled) {
+        onApplyHighRefreshRate(shellConfig.highRefreshRateEnabled)
     }
 
-    LaunchedEffect(isPlayerFullscreen, prefs.autoRotateVideo) {
-        onPlayerModeChanged(isPlayerFullscreen, prefs.autoRotateVideo)
-    }
-
-    LaunchedEffect(toastMessage) {
-        if (toastMessage != null) {
-            snackbarHostState.showSnackbar(toastMessage!!)
-            viewModel.consumeToast()
-        }
+    LaunchedEffect(isPlayerFullscreen, shellConfig.autoRotateVideo) {
+        onPlayerModeChanged(isPlayerFullscreen, shellConfig.autoRotateVideo)
     }
 
     val navTabs = remember {
@@ -413,185 +402,104 @@ fun KuroRootApp(
     }
 
     val currentStage = when {
-        !prefs.setupWizardCompleted -> RootStage.WIZARD
+        !shellConfig.setupWizardCompleted -> RootStage.WIZARD
         isPlayerFullscreen -> RootStage.PLAYER
         selectedSeriesKey != null -> RootStage.SERIES_DETAIL
         else -> RootStage.MAIN
     }
 
-    val miniPlayerVisible = playerSnap.sourceUrl.isNotBlank() && !isInPipMode
+    val miniPlayerVisible = miniSummary.sourceUrl.isNotBlank() && !isInPipMode
+    val useNavigationRail = widthSizeClass != WindowWidthSizeClass.Compact
+    val saveableStateHolder = rememberSaveableStateHolder()
+    val density = LocalDensity.current
+    var bottomChromeHeightDp by remember { mutableStateOf(96.dp) }
 
     KuroTheme(
-        preset = prefs.themePreset,
-        lowEndMode = prefs.lowEndMode,
-        audioReactiveEnabled = prefs.audioReactiveGlow,
+        preset = shellConfig.themePreset,
+        lowEndMode = shellConfig.lowEndMode,
+        audioReactiveEnabled = shellConfig.audioReactiveGlow,
         audioEnergyFlow = viewModel.audioEnergyFlow
     ) {
-        Box(modifier = Modifier.fillMaxSize()) {
-            AnimatedContent(
-                targetState = currentStage,
-                transitionSpec = {
-                    when {
-                        targetState == RootStage.PLAYER -> {
-                            (slideInVertically(tween(260, easing = FastOutSlowInEasing)) { it / 6 } +
-                                scaleIn(tween(260, easing = FastOutSlowInEasing), initialScale = 0.96f) +
-                                fadeIn(tween(220)))
-                                .togetherWith(fadeOut(tween(180)))
+        // Mount AudioReactiveBackdrop ONCE behind the navigation host -> eliminates double full-screen overdraw!
+        AudioReactiveBackdrop {
+            Box(modifier = Modifier.fillMaxSize()) {
+                AnimatedContent(
+                    targetState = currentStage,
+                    transitionSpec = {
+                        when {
+                            targetState == RootStage.PLAYER -> {
+                                (slideInVertically(KuroMotion.spatialSpring()) { it / 8 } +
+                                    scaleIn(KuroMotion.spatialSpring(), initialScale = 0.965f) +
+                                    fadeIn(KuroMotion.standardTween()))
+                                    .togetherWith(fadeOut(KuroMotion.fastTween()))
+                            }
+                            initialState == RootStage.PLAYER -> {
+                                fadeIn(KuroMotion.standardTween()).togetherWith(
+                                    slideOutVertically(KuroMotion.spatialSpring()) { it / 7 } +
+                                        scaleOut(KuroMotion.fastTween(), targetScale = 0.965f) +
+                                        fadeOut(KuroMotion.fastTween())
+                                )
+                            }
+                            targetState == RootStage.SERIES_DETAIL -> {
+                                (slideInHorizontally(KuroMotion.spatialSpring()) { it / 6 } +
+                                    fadeIn(KuroMotion.standardTween()))
+                                    .togetherWith(
+                                        slideOutHorizontally(KuroMotion.spatialSpring()) { -it / 10 } +
+                                            fadeOut(KuroMotion.fastTween())
+                                    )
+                            }
+                            initialState == RootStage.SERIES_DETAIL -> {
+                                (slideInHorizontally(KuroMotion.spatialSpring()) { -it / 10 } +
+                                    fadeIn(KuroMotion.standardTween()))
+                                    .togetherWith(
+                                        slideOutHorizontally(KuroMotion.spatialSpring()) { it / 6 } +
+                                            fadeOut(KuroMotion.fastTween())
+                                    )
+                            }
+                            else -> fadeIn(KuroMotion.standardTween()).togetherWith(fadeOut(KuroMotion.fastTween()))
                         }
-                        initialState == RootStage.PLAYER -> {
-                            fadeIn(tween(220)).togetherWith(
-                                slideOutVertically(tween(240, easing = FastOutSlowInEasing)) { it / 5 } +
-                                    scaleOut(tween(240), targetScale = 0.96f) +
-                                    fadeOut(tween(200))
+                    },
+                    label = "kuro_root_stage_transition"
+                ) { stage ->
+                    when (stage) {
+                        RootStage.WIZARD -> {
+                            val prefs by viewModel.prefs.collectAsStateWithLifecycle()
+                            SetupWizardScreen(
+                                prefs = prefs,
+                                onSelectTheme = { viewModel.setThemePreset(it) },
+                                onSaveProfile = { u, d, b, uri, preset ->
+                                    viewModel.updateProfile(u, d, b, uri, preset)
+                                },
+                                onSaveStorageProfile = { viewModel.saveStorageProfile(it) },
+                                onTestStorageProfile = { profile, cb ->
+                                    viewModel.testStorageProfile(profile) { res -> cb(res.summary) }
+                                },
+                                onToggleAutoRotate = { viewModel.setAutoRotateVideo(it) },
+                                onToggleHighRefresh = { viewModel.setHighRefreshRateEnabled(it) },
+                                onToggleHaptics = { viewModel.setHapticsEnabled(it) },
+                                onUpdateSubtitleStyle = { viewModel.updateSubtitleStyle(it) },
+                                onRestoreBackupUri = { uri, pass, done ->
+                                    viewModel.importEncryptedBackupFromUri(uri, pass, done)
+                                },
+                                onLinkSyncPassphrase = { phrase ->
+                                    viewModel.linkSyncVaultPassphrase(phrase)
+                                },
+                                onComplete = { viewModel.completeSetupWizard() }
                             )
                         }
-                        targetState == RootStage.SERIES_DETAIL -> {
-                            (slideInHorizontally(tween(240, easing = FastOutSlowInEasing)) { it / 4 } +
-                                fadeIn(tween(200)))
-                                .togetherWith(
-                                    slideOutHorizontally(tween(220, easing = FastOutSlowInEasing)) { -it / 6 } +
-                                        fadeOut(tween(160))
-                                )
-                        }
-                        initialState == RootStage.SERIES_DETAIL -> {
-                            (slideInHorizontally(tween(220, easing = FastOutSlowInEasing)) { -it / 6 } +
-                                fadeIn(tween(180)))
-                                .togetherWith(
-                                    slideOutHorizontally(tween(240, easing = FastOutSlowInEasing)) { it / 4 } +
-                                        fadeOut(tween(180))
-                                )
-                        }
-                        else -> fadeIn(tween(220)).togetherWith(fadeOut(tween(180)))
-                    }
-                },
-                label = "kuro_root_stage_transition"
-            ) { stage ->
-                when (stage) {
-                    RootStage.WIZARD -> {
-                        SetupWizardScreen(
-                            prefs = prefs,
-                            onSelectTheme = { viewModel.setThemePreset(it) },
-                            onSaveProfile = { u, d, b, uri, preset ->
-                                viewModel.updateProfile(u, d, b, uri, preset)
-                            },
-                            onSaveStorageProfile = { viewModel.saveStorageProfile(it) },
-                            onTestStorageProfile = { profile, cb ->
-                                viewModel.testStorageProfile(profile) { res -> cb(res.summary) }
-                            },
-                            onToggleAutoRotate = { viewModel.setAutoRotateVideo(it) },
-                            onToggleHighRefresh = { viewModel.setHighRefreshRateEnabled(it) },
-                            onToggleHaptics = { viewModel.setHapticsEnabled(it) },
-                            onUpdateSubtitleStyle = { viewModel.updateSubtitleStyle(it) },
-                            onRestoreBackupUri = { uri, pass, done ->
-                                viewModel.importEncryptedBackupFromUri(uri, pass, done)
-                            },
-                            onComplete = { viewModel.completeSetupWizard() }
-                        )
-                    }
 
-                    RootStage.PLAYER -> {
-                        val upNext = remember(playerSnap.mediaId, libraryItems) {
-                            LibrarySeriesOrganizer.findUpNextEpisode(playerSnap.mediaId, libraryItems)
+                        RootStage.PLAYER -> {
+                            PlayerStageHost(
+                                viewModel = viewModel,
+                                onBack = { isPlayerFullscreen = false },
+                                onEnterPip = onRequestPip,
+                                onManualRotate = onManualRotateToggle
+                            )
                         }
-                        val currentBookmarks = remember(playerSnap.mediaId, bookmarks) {
-                            bookmarks.filter { it.mediaId == playerSnap.mediaId || it.mediaTitle == playerSnap.title }
-                        }
-                        PlayerScreen(
-                            exoPlayer = viewModel.playerController.getOrCreatePlayer(),
-                            playerState = playerSnap,
-                            subtitleStyle = prefs.subtitleStyle,
-                            externalSubtitleTrack = externalSub,
-                            secondarySubtitleTrack = secondarySub,
-                            aspectMode = aspectMode,
-                            colorGrade = colorGrade,
-                            videoLutPreset = prefs.videoLutPreset,
-                            audioDsp = prefs.audioDsp,
-                            autoRotateVideo = prefs.autoRotateVideo,
-                            hapticsEnabled = prefs.hapticsEnabled,
-                            skipIntroSeconds = prefs.introSkipSeconds,
-                            autoSkipOpEdEnabled = prefs.autoSkipOpEdEnabled,
-                            chapters = chapters,
-                            lrcLines = lrcLines,
-                            danmakuConfig = prefs.danmakuConfig,
-                            danmakuComments = danmakuComments,
-                            ntpMetrics = ntpMetrics,
-                            roomQueue = roomQueue,
-                            currentUserId = viewModel.currentUserId,
-                            activeRoom = activeRoom,
-                            isRoomHost = viewModel.isCurrentUserRoomHost(activeRoom),
-                            chatMessages = chatMessages,
-                            floatingReactions = floatingReactions,
-                            bookmarks = currentBookmarks,
-                            upNextItem = upNext,
-                            onBack = { isPlayerFullscreen = false },
-                            onEnterPip = onRequestPip,
-                            onManualRotate = onManualRotateToggle,
-                            onToggleAutoRotate = { viewModel.setAutoRotateVideo(it) },
-                            onSelectAspectMode = { viewModel.setAspectMode(it) },
-                            onUpdateColorGrade = { viewModel.updateColorGrade(it) },
-                            onSelectVideoLut = { viewModel.setVideoLutPreset(it) },
-                            onUpdateAudioDsp = { viewModel.setAudioDspConfig(it) },
-                            onToggleAutoSkipOpEd = { viewModel.setAutoSkipOpEdEnabled(it) },
-                            onSkipChapter = { viewModel.skipChapter(it) },
-                            onExtractFilmstripFrame = { pos -> viewModel.extractFilmstripFrame(pos) },
-                            onLoadLrcUri = { uri -> viewModel.loadExternalLrcFromUri(uri) },
-                            onClearLrc = { viewModel.clearLrcLyrics() },
-                            onUpdateDanmakuConfig = { viewModel.saveDanmakuConfig(it) },
-                            onSendDanmaku = { text, color, mode -> viewModel.sendDanmakuComment(text, color, mode) },
-                            onRecalibrateClock = { viewModel.recalibrateRoomClock() },
-                            onToggleQueueVote = { item -> viewModel.toggleQueueVote(item) },
-                            onPlayQueueItem = { item -> viewModel.playQueueItemAsHost(item) },
-                            onTogglePlayPause = {
-                                viewModel.playerController.togglePlayPause()
-                                viewModel.syncCurrentPlaybackToRoom()
-                            },
-                            onSeekTo = { pos ->
-                                viewModel.playerController.seekTo(pos)
-                                viewModel.syncCurrentPlaybackToRoom()
-                            },
-                            onSeekBy = { delta ->
-                                viewModel.playerController.seekBy(delta)
-                                viewModel.syncCurrentPlaybackToRoom()
-                            },
-                            onSetSpeed = { speed ->
-                                viewModel.playerController.setPlaybackSpeed(speed)
-                                viewModel.syncCurrentPlaybackToRoom()
-                            },
-                            onRetry = { viewModel.playerController.retryPlayback() },
-                            onToggleSubtitles = { viewModel.playerController.setSubtitlesEnabled(it) },
-                            onSelectEmbeddedSubtitle = { g, t ->
-                                viewModel.clearExternalSubtitle(secondary = false)
-                                viewModel.playerController.selectEmbeddedSubtitleTrack(g, t)
-                            },
-                            onSelectAudioTrack = { g, t -> viewModel.playerController.selectAudioTrack(g, t) },
-                            onSelectEqPreset = { viewModel.setAudioEqPreset(it) },
-                            onSetVolumeBoost = { viewModel.setVolumeBoostPercent(it) },
-                            onSetAudioDelay = { viewModel.setAudioDelayMs(it) },
-                            onStartSleepTimer = { mins -> viewModel.playerController.startSleepTimer(mins) },
-                            onSelectTranscode = { viewModel.setTranscodeProfile(it) },
-                            onLoadPrimarySubtitleUri = { uri -> viewModel.loadExternalSubtitleFromUri(uri, false) },
-                            onClearPrimarySubtitle = { viewModel.clearExternalSubtitle(false) },
-                            onLoadSecondarySubtitleUri = { uri -> viewModel.loadExternalSubtitleFromUri(uri, true) },
-                            onClearSecondarySubtitle = { viewModel.clearExternalSubtitle(true) },
-                            onUpdateSubtitleStyle = { viewModel.updateSubtitleStyle(it) },
-                            onAutoSyncSubtitle = { viewModel.autoSyncExternalSubtitle() },
-                            onSetLoopA = { viewModel.playerController.setLoopPointA() },
-                            onSetLoopB = { viewModel.playerController.setLoopPointB() },
-                            onClearLoop = { viewModel.playerController.clearAbLoop() },
-                            onStepFrame = { fwd -> viewModel.playerController.stepFrame(fwd) },
-                            onAddBookmark = { note -> viewModel.addBookmarkForCurrentPlayback(note) },
-                            onSendChatMessage = { msg -> viewModel.sendWatchPartyChatMessage(msg) },
-                            onSendReaction = { emoji -> viewModel.sendWatchPartyReaction(emoji) },
-                            onForceSync = { viewModel.syncCurrentPlaybackToRoom(forceBroadcast = true) },
-                            onPlayUpNext = { item -> viewModel.playLibraryItem(item) },
-                            onSnapshotSaved = { msg -> viewModel.showToast(msg) }
-                        )
-                    }
 
-                    RootStage.SERIES_DETAIL -> {
-                        val key = selectedSeriesKey
-                        if (key != null) {
-                            AudioReactiveBackdrop {
+                        RootStage.SERIES_DETAIL -> {
+                            val key = selectedSeriesKey
+                            if (key != null) {
                                 SeriesDetailScreen(
                                     seriesKey = key,
                                     viewModel = viewModel,
@@ -612,107 +520,274 @@ fun KuroRootApp(
                                 )
                             }
                         }
-                    }
 
-                    RootStage.MAIN -> {
-                        AudioReactiveBackdrop {
-                            AnimatedContent(
-                                targetState = selectedTab,
-                                transitionSpec = {
-                                    val fromIdx = navTabs.indexOfFirst { it.route == initialState }.coerceAtLeast(0)
-                                    val toIdx = navTabs.indexOfFirst { it.route == targetState }.coerceAtLeast(0)
-                                    val dir = if (toIdx >= fromIdx) 1 else -1
-                                    (slideInHorizontally(
-                                        animationSpec = tween(230, easing = FastOutSlowInEasing)
-                                    ) { width -> dir * (width / 5) } + fadeIn(tween(210)))
-                                        .togetherWith(
-                                            slideOutHorizontally(
-                                                animationSpec = tween(200, easing = FastOutSlowInEasing)
-                                            ) { width -> -dir * (width / 6) } + fadeOut(tween(150))
+                        RootStage.MAIN -> {
+                            CompositionLocalProvider(LocalBottomChromePadding provides bottomChromeHeightDp) {
+                                Row(modifier = Modifier.fillMaxSize()) {
+                                    if (useNavigationRail) {
+                                        KuroNavigationRail(
+                                            items = navTabs,
+                                            selectedRoute = selectedTab,
+                                            onSelect = { selectedTab = it }
                                         )
-                                },
-                                label = "kuro_tab_transition"
-                            ) { tab ->
-                                when (tab) {
-                                    ROUTE_LIBRARY -> LibraryScreen(
-                                        viewModel = viewModel,
-                                        miniPlayerVisible = miniPlayerVisible,
-                                        onOpenSeriesDetail = { key -> selectedSeriesKey = key },
-                                        onOpenPlayer = { isPlayerFullscreen = true },
-                                        onOpenCastSheet = { showCastSheet = true }
-                                    )
-                                    ROUTE_PARTY -> WatchPartyScreen(
-                                        viewModel = viewModel,
-                                        onOpenFullscreenPlayer = { isPlayerFullscreen = true }
-                                    )
-                                    ROUTE_VAULT -> VaultPlaylistsScreen(
-                                        viewModel = viewModel,
-                                        onOpenPlayer = { isPlayerFullscreen = true }
-                                    )
-                                    ROUTE_PROFILE -> ProfileScreen(viewModel = viewModel)
-                                    ROUTE_SETTINGS -> SettingsScreen(
-                                        viewModel = viewModel,
-                                        onOpenPlayer = { isPlayerFullscreen = true }
-                                    )
-                                }
-                            }
+                                    }
+                                    Box(modifier = Modifier.weight(1f).fillMaxSize()) {
+                                        AnimatedContent(
+                                            targetState = selectedTab,
+                                            transitionSpec = {
+                                                val fromIdx = navTabs.indexOfFirst { it.route == initialState }.coerceAtLeast(0)
+                                                val toIdx = navTabs.indexOfFirst { it.route == targetState }.coerceAtLeast(0)
+                                                val dir = if (toIdx >= fromIdx) 1 else -1
+                                                (slideInHorizontally(KuroMotion.spatialSpring()) { w -> dir * (w / 10) } +
+                                                    fadeIn(KuroMotion.standardTween()))
+                                                    .togetherWith(
+                                                        slideOutHorizontally(KuroMotion.fastTween()) { w -> -dir * (w / 14) } +
+                                                            fadeOut(KuroMotion.fastTween())
+                                                    )
+                                            },
+                                            label = "kuro_tab_transition"
+                                        ) { tab ->
+                                            saveableStateHolder.SaveableStateProvider(key = tab) {
+                                                when (tab) {
+                                                    ROUTE_LIBRARY -> LibraryScreen(
+                                                        viewModel = viewModel,
+                                                        miniPlayerVisible = miniPlayerVisible,
+                                                        onOpenSeriesDetail = { key -> selectedSeriesKey = key },
+                                                        onOpenPlayer = { isPlayerFullscreen = true },
+                                                        onOpenCastSheet = { showCastSheet = true }
+                                                    )
+                                                    ROUTE_PARTY -> WatchPartyScreen(
+                                                        viewModel = viewModel,
+                                                        onOpenFullscreenPlayer = { isPlayerFullscreen = true }
+                                                    )
+                                                    ROUTE_VAULT -> VaultPlaylistsScreen(
+                                                        viewModel = viewModel,
+                                                        onOpenPlayer = { isPlayerFullscreen = true }
+                                                    )
+                                                    ROUTE_PROFILE -> ProfileScreen(viewModel = viewModel)
+                                                    ROUTE_SETTINGS -> SettingsScreen(
+                                                        viewModel = viewModel,
+                                                        onOpenPlayer = { isPlayerFullscreen = true }
+                                                    )
+                                                }
+                                            }
+                                        }
 
-                            // Non-Congesting Gesture-Dismissible Mini-Player Pill + Floating Navigation Dock
-                            Column(
-                                modifier = Modifier
-                                    .align(Alignment.BottomCenter)
-                                    .navigationBarsPadding()
-                                    .fillMaxWidth()
-                            ) {
-                                AnimatedVisibility(
-                                    visible = miniPlayerVisible,
-                                    enter = slideInVertically(
-                                        spring(
-                                            dampingRatio = Spring.DampingRatioMediumBouncy,
-                                            stiffness = Spring.StiffnessMedium
-                                        )
-                                    ) { it } + fadeIn(tween(180)),
-                                    exit = slideOutVertically(tween(200)) { it } + fadeOut(tween(160))
-                                ) {
-                                    DismissibleMiniPlayerPill(
-                                        title = playerSnap.title,
-                                        subtitle = if (playerSnap.isOfflineVault) {
-                                            "KRV2 Vault • Swipe to dismiss"
-                                        } else {
-                                            "Swipe ↑ expand • Swipe ←/→ dismiss"
-                                        },
-                                        isPlaying = playerSnap.isPlaying,
-                                        onExpand = { isPlayerFullscreen = true },
-                                        onTogglePlayPause = { viewModel.playerController.togglePlayPause() },
-                                        onDismiss = { viewModel.dismissMiniPlayer() }
-                                    )
-                                }
+                                        // Measured Floating Bottom Chrome Stack -> publishes exact clearance to all screens!
+                                        Column(
+                                            modifier = Modifier
+                                                .align(Alignment.BottomCenter)
+                                                .fillMaxWidth()
+                                                .onSizeChanged { size ->
+                                                    val measured = with(density) { size.height.toDp() }
+                                                    bottomChromeHeightDp = measured.coerceAtLeast(if (useNavigationRail) 16.dp else 84.dp)
+                                                }
+                                                .navigationBarsPadding(),
+                                            horizontalAlignment = Alignment.CenterHorizontally
+                                        ) {
+                                            AnimatedVisibility(
+                                                visible = miniPlayerVisible,
+                                                enter = slideInVertically(KuroMotion.spatialSpring()) { it / 2 } +
+                                                    fadeIn(KuroMotion.standardTween()),
+                                                exit = slideOutVertically(KuroMotion.fastTween()) { it / 2 } +
+                                                    fadeOut(KuroMotion.fastTween())
+                                            ) {
+                                                DismissibleMiniPlayerPill(
+                                                    title = miniSummary.title,
+                                                    subtitle = if (miniSummary.isOfflineVault) {
+                                                        "KRV2 Vault • Swipe ←/→ dismiss"
+                                                    } else {
+                                                        "Swipe ↑ theater • Swipe ←/→ dismiss"
+                                                    },
+                                                    isPlaying = miniSummary.isPlaying,
+                                                    onExpand = { isPlayerFullscreen = true },
+                                                    onTogglePlayPause = { viewModel.playerController.togglePlayPause() },
+                                                    onDismiss = { viewModel.dismissMiniPlayer() }
+                                                )
+                                            }
 
-                                FloatingGlassNavBar(
-                                    items = navTabs,
-                                    selectedRoute = selectedTab,
-                                    onSelect = { selectedTab = it }
-                                )
+                                            if (!useNavigationRail) {
+                                                FloatingGlassNavBar(
+                                                    items = navTabs,
+                                                    selectedRoute = selectedTab,
+                                                    onSelect = { selectedTab = it }
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
                             }
                         }
                     }
                 }
-            }
 
-            SnackbarHost(
-                hostState = snackbarHostState,
-                modifier = Modifier
-                    .align(Alignment.TopCenter)
-                    .navigationBarsPadding()
-                    .padding(top = 48.dp, start = 16.dp, end = 16.dp)
-            )
-
-            if (showCastSheet) {
-                CastDeviceModalSheet(
+                // Isolated Toast Leaf Composable (never recomposes root navigation when toasts show)
+                KuroToastHost(
                     viewModel = viewModel,
-                    onDismiss = { showCastSheet = false }
+                    modifier = Modifier
+                        .align(Alignment.TopCenter)
+                        .statusBarsPadding()
+                        .padding(top = 12.dp, start = 16.dp, end = 16.dp)
                 )
+
+                if (showCastSheet) {
+                    CastDeviceModalSheet(
+                        viewModel = viewModel,
+                        onDismiss = { showCastSheet = false }
+                    )
+                }
             }
         }
     }
+}
+
+@Composable
+private fun KuroToastHost(
+    viewModel: KuroViewModel,
+    modifier: Modifier = Modifier
+) {
+    val toastMessage by viewModel.toastMessage.collectAsStateWithLifecycle()
+
+    LaunchedEffect(toastMessage) {
+        if (toastMessage != null) {
+            delay(2_800L)
+            viewModel.consumeToast()
+        }
+    }
+
+    AnimatedVisibility(
+        visible = toastMessage != null,
+        enter = slideInVertically(KuroMotion.spatialSpring()) { -it } + fadeIn(KuroMotion.fastTween()),
+        exit = slideOutVertically(KuroMotion.fastTween()) { -it } + fadeOut(KuroMotion.fastTween()),
+        modifier = modifier
+    ) {
+        KuroFloatingToastPill(message = toastMessage.orEmpty())
+    }
+}
+
+/**
+ * Isolated Player Stage Host: subscribes to high-frequency player & party flows ONLY while
+ * fullscreen theater is active, keeping all 5 main app tabs completely immune to playback ticks.
+ */
+@Composable
+private fun PlayerStageHost(
+    viewModel: KuroViewModel,
+    onBack: () -> Unit,
+    onEnterPip: () -> Unit,
+    onManualRotate: () -> Unit
+) {
+    val prefs by viewModel.prefs.collectAsStateWithLifecycle()
+    val playerSnap by viewModel.playerState.collectAsStateWithLifecycle()
+    val libraryItems by viewModel.libraryItems.collectAsStateWithLifecycle()
+    val activeRoom by viewModel.activeRoom.collectAsStateWithLifecycle()
+    val chatMessages by viewModel.chatMessages.collectAsStateWithLifecycle()
+    val floatingReactions by viewModel.floatingReactions.collectAsStateWithLifecycle()
+    val bookmarks by viewModel.bookmarks.collectAsStateWithLifecycle()
+    val externalSub by viewModel.loadedSubtitle.collectAsStateWithLifecycle()
+    val secondarySub by viewModel.secondarySubtitle.collectAsStateWithLifecycle()
+    val aspectMode by viewModel.aspectMode.collectAsStateWithLifecycle()
+    val colorGrade by viewModel.colorGrade.collectAsStateWithLifecycle()
+    val chapters by viewModel.chapters.collectAsStateWithLifecycle()
+    val lrcLines by viewModel.lrcLines.collectAsStateWithLifecycle()
+    val ntpMetrics by viewModel.ntpMetrics.collectAsStateWithLifecycle()
+    val roomQueue by viewModel.roomQueue.collectAsStateWithLifecycle()
+    val danmakuComments by viewModel.danmakuComments.collectAsStateWithLifecycle()
+
+    val upNext = remember(playerSnap.mediaId, libraryItems) {
+        LibrarySeriesOrganizer.findUpNextEpisode(playerSnap.mediaId, libraryItems)
+    }
+    val currentBookmarks = remember(playerSnap.mediaId, bookmarks) {
+        bookmarks.filter { it.mediaId == playerSnap.mediaId || it.mediaTitle == playerSnap.title }
+    }
+
+    PlayerScreen(
+        exoPlayer = viewModel.playerController.getOrCreatePlayer(),
+        playerState = playerSnap,
+        subtitleStyle = prefs.subtitleStyle,
+        externalSubtitleTrack = externalSub,
+        secondarySubtitleTrack = secondarySub,
+        aspectMode = aspectMode,
+        colorGrade = colorGrade,
+        videoLutPreset = prefs.videoLutPreset,
+        audioDsp = prefs.audioDsp,
+        autoRotateVideo = prefs.autoRotateVideo,
+        hapticsEnabled = prefs.hapticsEnabled,
+        skipIntroSeconds = prefs.introSkipSeconds,
+        autoSkipOpEdEnabled = prefs.autoSkipOpEdEnabled,
+        chapters = chapters,
+        lrcLines = lrcLines,
+        danmakuConfig = prefs.danmakuConfig,
+        danmakuComments = danmakuComments,
+        ntpMetrics = ntpMetrics,
+        roomQueue = roomQueue,
+        currentUserId = viewModel.currentUserId,
+        activeRoom = activeRoom,
+        isRoomHost = viewModel.isCurrentUserRoomHost(activeRoom),
+        chatMessages = chatMessages,
+        floatingReactions = floatingReactions,
+        bookmarks = currentBookmarks,
+        upNextItem = upNext,
+        onBack = onBack,
+        onEnterPip = onEnterPip,
+        onManualRotate = onManualRotate,
+        onToggleAutoRotate = { viewModel.setAutoRotateVideo(it) },
+        onSelectAspectMode = { viewModel.setAspectMode(it) },
+        onUpdateColorGrade = { viewModel.updateColorGrade(it) },
+        onSelectVideoLut = { viewModel.setVideoLutPreset(it) },
+        onUpdateAudioDsp = { viewModel.setAudioDspConfig(it) },
+        onToggleAutoSkipOpEd = { viewModel.setAutoSkipOpEdEnabled(it) },
+        onSkipChapter = { viewModel.skipChapter(it) },
+        onExtractFilmstripFrame = { pos -> viewModel.extractFilmstripFrame(pos) },
+        onLoadLrcUri = { uri -> viewModel.loadExternalLrcFromUri(uri) },
+        onClearLrc = { viewModel.clearLrcLyrics() },
+        onUpdateDanmakuConfig = { viewModel.saveDanmakuConfig(it) },
+        onSendDanmaku = { text, color, mode -> viewModel.sendDanmakuComment(text, color, mode) },
+        onRecalibrateClock = { viewModel.recalibrateRoomClock() },
+        onToggleQueueVote = { item -> viewModel.toggleQueueVote(item) },
+        onPlayQueueItem = { item -> viewModel.playQueueItemAsHost(item) },
+        onTogglePlayPause = {
+            viewModel.playerController.togglePlayPause()
+            viewModel.syncCurrentPlaybackToRoom()
+        },
+        onSeekTo = { pos ->
+            viewModel.playerController.seekTo(pos)
+            viewModel.syncCurrentPlaybackToRoom()
+        },
+        onSeekBy = { delta ->
+            viewModel.playerController.seekBy(delta)
+            viewModel.syncCurrentPlaybackToRoom()
+        },
+        onSetSpeed = { speed ->
+            viewModel.playerController.setPlaybackSpeed(speed)
+            viewModel.syncCurrentPlaybackToRoom()
+        },
+        onRetry = { viewModel.playerController.retryPlayback() },
+        onToggleSubtitles = { viewModel.playerController.setSubtitlesEnabled(it) },
+        onSelectEmbeddedSubtitle = { g, t ->
+            viewModel.clearExternalSubtitle(secondary = false)
+            viewModel.playerController.selectEmbeddedSubtitleTrack(g, t)
+        },
+        onSelectAudioTrack = { g, t -> viewModel.playerController.selectAudioTrack(g, t) },
+        onSelectEqPreset = { viewModel.setAudioEqPreset(it) },
+        onSetVolumeBoost = { viewModel.setVolumeBoostPercent(it) },
+        onSetAudioDelay = { viewModel.setAudioDelayMs(it) },
+        onStartSleepTimer = { mins -> viewModel.playerController.startSleepTimer(mins) },
+        onSelectTranscode = { viewModel.setTranscodeProfile(it) },
+        onLoadPrimarySubtitleUri = { uri -> viewModel.loadExternalSubtitleFromUri(uri, false) },
+        onClearPrimarySubtitle = { viewModel.clearExternalSubtitle(false) },
+        onLoadSecondarySubtitleUri = { uri -> viewModel.loadExternalSubtitleFromUri(uri, true) },
+        onClearSecondarySubtitle = { viewModel.clearExternalSubtitle(true) },
+        onUpdateSubtitleStyle = { viewModel.updateSubtitleStyle(it) },
+        onAutoSyncSubtitle = { viewModel.autoSyncExternalSubtitle() },
+        onSetLoopA = { viewModel.playerController.setLoopPointA() },
+        onSetLoopB = { viewModel.playerController.setLoopPointB() },
+        onClearLoop = { viewModel.playerController.clearAbLoop() },
+        onStepFrame = { fwd -> viewModel.playerController.stepFrame(fwd) },
+        onAddBookmark = { note -> viewModel.addBookmarkForCurrentPlayback(note) },
+        onSendChatMessage = { msg -> viewModel.sendWatchPartyChatMessage(msg) },
+        onSendReaction = { emoji -> viewModel.sendWatchPartyReaction(emoji) },
+        onForceSync = { viewModel.syncCurrentPlaybackToRoom(forceBroadcast = true) },
+        onPlayUpNext = { item -> viewModel.playLibraryItem(item) },
+        onSnapshotSaved = { msg -> viewModel.showToast(msg) }
+    )
 }

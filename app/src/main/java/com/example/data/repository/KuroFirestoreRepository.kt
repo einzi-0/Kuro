@@ -138,6 +138,7 @@ class KuroFirestoreRepository(
                 "directMediaDurationMs" to 0L,
                 "directMediaFormat" to "",
                 "directMediaLabel" to "",
+                "protocolVersion" to 2,
                 "createdAt" to FieldValue.serverTimestamp(),
                 "updatedAt" to FieldValue.serverTimestamp()
             )
